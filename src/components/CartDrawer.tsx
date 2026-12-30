@@ -1,5 +1,5 @@
-import { useState } from 'react';
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
+import { formatUsd } from '../lib/usStates';
 import type { CartItem, Product } from '../types/store';
 
 interface CartDrawerProps {
@@ -7,9 +7,9 @@ interface CartDrawerProps {
   items: CartItem[];
   products: Product[];
   onClose: () => void;
-  onUpdateQty: (productId: string, size: string, delta: number) => void;
-  onRemove: (productId: string, size: string) => void;
-  onClear: () => void;
+  onUpdateQty: (variantId: string, delta: number) => void;
+  onRemove: (variantId: string) => void;
+  onCheckout: () => void;
 }
 
 export function CartDrawer({
@@ -19,27 +19,44 @@ export function CartDrawer({
   onClose,
   onUpdateQty,
   onRemove,
-  onClear,
+  onCheckout,
 }: CartDrawerProps) {
-  const [checkedOut, setCheckedOut] = useState(false);
-
   if (!open) return null;
 
   const enriched = items
     .map((item) => {
       const product = products.find((p) => p.id === item.productId);
-      return product ? { ...item, product } : null;
+      const variant = product?.variants.find((v) => v.id === item.variantId);
+      if (!product || !variant) return null;
+      const unitRegular = variant.regularPrice;
+      const unitCurrent =
+        product.regularPrice > 0 && product.discountSavings > 0
+          ? Math.max(0, Math.round((unitRegular - (product.discountSavings / product.regularPrice) * unitRegular) * 100) / 100)
+          : variant.salePrice !== null && variant.salePrice < unitRegular
+            ? variant.salePrice
+            : unitRegular;
+      return {
+        ...item,
+        product,
+        variant,
+        unitRegular,
+        unitCurrent,
+      };
     })
-    .filter(Boolean) as Array<CartItem & { product: Product }>;
+    .filter(Boolean) as Array<
+    CartItem & {
+      product: Product;
+      variant: Product['variants'][number];
+      unitRegular: number;
+      unitCurrent: number;
+    }
+  >;
 
-  const subtotal = enriched.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
-
-  const handleCheckout = () => {
-    setCheckedOut(true);
-    setTimeout(() => {
-      onClear();
-    }, 350);
-  };
+  const subtotal = enriched.reduce((sum, item) => sum + item.unitCurrent * item.quantity, 0);
+  const totalSavings = enriched.reduce(
+    (sum, item) => sum + Math.max(0, item.unitRegular - item.unitCurrent) * item.quantity,
+    0,
+  );
 
   return (
     <div className="zc-backdrop" onClick={onClose}>
@@ -57,40 +74,14 @@ export function CartDrawer({
             type="button"
             className="zc-icon-btn"
             aria-label="Close bag"
-            onClick={() => {
-              setCheckedOut(false);
-              onClose();
-            }}
+            onClick={onClose}
           >
             <X size={20} />
           </button>
         </div>
 
         <div className="zc-drawer__body">
-          {checkedOut ? (
-            <div style={{ textAlign: 'center', padding: '48px 16px' }}>
-              <p className="zc-eyebrow" style={{ marginBottom: 12 }}>
-                Order Preview Complete
-              </p>
-              <h3 className="zc-heading" style={{ fontSize: '1.8rem', marginBottom: 14 }}>
-                Thank you for browsing Zebra Creation
-              </h3>
-              <p style={{ color: 'var(--zc-muted)', fontSize: '0.94rem', marginBottom: 24 }}>
-                Your bag has been cleared. Checkout connects to Shopify payments when deployed to a
-                live storefront.
-              </p>
-              <button
-                type="button"
-                className="zc-btn"
-                onClick={() => {
-                  setCheckedOut(false);
-                  onClose();
-                }}
-              >
-                Continue Exploring
-              </button>
-            </div>
-          ) : enriched.length === 0 ? (
+          {enriched.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '64px 16px' }}>
               <ShoppingBag
                 size={36}
@@ -106,73 +97,97 @@ export function CartDrawer({
               </button>
             </div>
           ) : (
-            enriched.map((item) => (
-              <div key={`${item.productId}-${item.size}`} className="zc-cart-item">
-                <img
-                  src={item.product.image}
-                  alt={item.product.title}
-                  className="zc-cart-item__img"
-                />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                    <strong style={{ fontSize: '0.94rem', lineHeight: 1.35 }}>
-                      {item.product.title}
-                    </strong>
-                    <button
-                      type="button"
-                      onClick={() => onRemove(item.productId, item.size)}
-                      aria-label={`Remove ${item.product.title}`}
-                      style={{
-                        background: 'none',
-                        border: 0,
-                        color: 'var(--zc-muted)',
-                        cursor: 'pointer',
-                        padding: 2,
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                  <span style={{ fontSize: '0.8rem', color: 'var(--zc-muted)' }}>
-                    Size {item.size} · ${item.product.price.toFixed(2)}
-                  </span>
-                  <div
-                    style={{
-                      marginTop: 'auto',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <div className="zc-qty">
+            enriched.map((item) => {
+              const atStockCap = item.quantity >= item.variant.stock;
+              return (
+                <div key={item.variantId} className="zc-cart-item">
+                  <img
+                    src={item.product.image}
+                    alt={item.product.imageAlt || item.product.title}
+                    className="zc-cart-item__img"
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <strong style={{ fontSize: '0.94rem', lineHeight: 1.35 }}>
+                        {item.product.title}
+                      </strong>
                       <button
                         type="button"
-                        aria-label="Decrease quantity"
-                        onClick={() => onUpdateQty(item.productId, item.size, -1)}
+                        onClick={() => onRemove(item.variantId)}
+                        aria-label={`Remove ${item.product.title}`}
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'var(--zc-muted)',
+                          cursor: 'pointer',
+                          padding: 2,
+                        }}
                       >
-                        <Minus size={13} />
-                      </button>
-                      <span>{item.quantity}</span>
-                      <button
-                        type="button"
-                        aria-label="Increase quantity"
-                        onClick={() => onUpdateQty(item.productId, item.size, 1)}
-                      >
-                        <Plus size={13} />
+                        <Trash2 size={15} />
                       </button>
                     </div>
-                    <strong style={{ fontSize: '0.92rem' }}>
-                      ${(item.product.price * item.quantity).toFixed(2)}
-                    </strong>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--zc-muted)' }}>
+                      {item.color} · Size {item.size} · {formatUsd(item.unitCurrent)}
+                    </span>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--zc-muted)' }}>
+                      {item.variant.stock > 0
+                        ? `Only ${item.variant.stock} available`
+                        : 'Out of stock'}
+                    </span>
+                    <div
+                      style={{
+                        marginTop: 'auto',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <div className="zc-qty">
+                        <button
+                          type="button"
+                          aria-label="Decrease quantity"
+                          onClick={() => onUpdateQty(item.variantId, -1)}
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <span>{item.quantity}</span>
+                        <button
+                          type="button"
+                          aria-label="Increase quantity"
+                          disabled={atStockCap}
+                          onClick={() => onUpdateQty(item.variantId, 1)}
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                      <strong style={{ fontSize: '0.92rem' }}>
+                        {formatUsd(item.unitCurrent * item.quantity)}
+                      </strong>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
-        {enriched.length > 0 && !checkedOut && (
+        {enriched.length > 0 && (
           <div className="zc-drawer__foot">
+            {totalSavings > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  marginBottom: 6,
+                  fontSize: '0.86rem',
+                  color: 'var(--zc-primary)',
+                  fontWeight: 600,
+                }}
+              >
+                <span>Estimated Savings</span>
+                <span>−{formatUsd(totalSavings)}</span>
+              </div>
+            )}
             <div
               style={{
                 display: 'flex',
@@ -181,15 +196,22 @@ export function CartDrawer({
                 marginBottom: 8,
               }}
             >
-              <span style={{ fontWeight: 600 }}>Subtotal</span>
+              <span style={{ fontWeight: 600 }}>Subtotal (USD)</span>
               <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>
-                ${subtotal.toFixed(2)}
+                {formatUsd(subtotal)}
               </span>
             </div>
             <p style={{ margin: '0 0 16px', fontSize: '0.8rem', color: 'var(--zc-muted)' }}>
-              Shipping and taxes calculated at checkout.
+              US shipping, final discounts, and state sales tax verified at checkout.
             </p>
-            <button type="button" className="zc-btn zc-btn--full" onClick={handleCheckout}>
+            <button
+              type="button"
+              className="zc-btn zc-btn--full"
+              onClick={() => {
+                onClose();
+                onCheckout();
+              }}
+            >
               Check Out
             </button>
           </div>

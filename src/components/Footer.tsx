@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { storefrontApi } from '../lib/api';
 import type { AppView } from '../types/store';
 
 interface FooterProps {
@@ -10,9 +11,14 @@ export function Footer({ onNavigate }: FooterProps) {
   const [email, setEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim()) return;
+    try {
+      await storefrontApi.subscribeNewsletter(email.trim());
+    } catch {
+      // keep UX clean
+    }
     setSubscribed(true);
     setEmail('');
   };
@@ -196,6 +202,15 @@ export function Footer({ onNavigate }: FooterProps) {
                   Privacy Policy
                 </button>
               </li>
+              <li>
+                <button
+                  type="button"
+                  className="zc-footer__link"
+                  onClick={() => onNavigate({ name: 'admin' })}
+                >
+                  Admin Portal
+                </button>
+              </li>
             </ul>
           </div>
         </div>
@@ -204,7 +219,7 @@ export function Footer({ onNavigate }: FooterProps) {
           <span>© {new Date().getFullYear()} Zebra Creation. All rights reserved.</span>
           <div className="zc-footer__policies">
             <span>Sizes XS–2XL</span>
-            <span>Ships across the USA</span>
+            <span>USD ($) · Ships across the USA</span>
           </div>
         </div>
       </div>

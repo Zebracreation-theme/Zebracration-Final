@@ -1,0 +1,370 @@
+-- =============================================================================
+-- Zebra Creation — US E-Commerce Relational Schema (Supabase PostgreSQL)
+-- Covers all 13 tables, foreign keys, unique constraints, indexes, atomic
+-- stock deduction RPC, and Row Level Security (RLS) policies.
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- 1. profiles (linked to Supabase Auth users)
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT UNIQUE NOT NULL,
+  full_name TEXT,
+  phone TEXT,
+  role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer', 'admin')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. admins (explicit allowlist for admin RBAC)
+CREATE TABLE IF NOT EXISTS public.admins (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT UNIQUE NOT NULL,
+  full_name TEXT NOT NULL DEFAULT 'Store Administrator',
+  password_hash TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 3. categories
+CREATE TABLE IF NOT EXISTS public.categories (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  eyebrow TEXT NOT NULL DEFAULT 'Collection',
+  description TEXT NOT NULL DEFAULT '',
+  image_url TEXT,
+  image_alt TEXT,
+  seo_title TEXT,
+  meta_description TEXT,
+  status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_categories_status_slug ON public.categories(status, slug);
+
+-- 4. products
+CREATE TABLE IF NOT EXISTS public.products (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  sku TEXT UNIQUE NOT NULL,
+  category_id TEXT REFERENCES public.categories(id) ON DELETE SET NULL,
+  collections TEXT[] NOT NULL DEFAULT ARRAY['all']::TEXT[],
+  subject TEXT NOT NULL DEFAULT 'Teacher Edit',
+  short_description TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  regular_price NUMERIC(10, 2) NOT NULL CHECK (regular_price >= 0),
+  sale_price NUMERIC(10, 2) CHECK (sale_price IS NULL OR (sale_price >= 0 AND sale_price <= regular_price)),
+  badge TEXT,
+  fabric TEXT NOT NULL DEFAULT '',
+  fit_notes TEXT NOT NULL DEFAULT '',
+  colors TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+  sizes TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+  seo_title TEXT,
+  meta_description TEXT,
+  image_alt TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_status_slug ON public.products(status, slug);
+CREATE INDEX IF NOT EXISTS idx_products_category_id ON public.products(category_id);
+
+-- 5. product_images
+CREATE TABLE IF NOT EXISTS public.product_images (
+  id TEXT PRIMARY KEY,
+  product_id TEXT NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  alt_text TEXT NOT NULL DEFAULT '',
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON public.product_images(product_id);
+
+-- 6. product_variants (size/color combinations with unique SKU & pricing)
+CREATE TABLE IF NOT EXISTS public.product_variants (
+  id TEXT PRIMARY KEY,
+  product_id TEXT NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  sku TEXT UNIQUE NOT NULL,
+  size TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'Default',
+  regular_price NUMERIC(10, 2) NOT NULL CHECK (regular_price >= 0),
+  sale_price NUMERIC(10, 2) CHECK (sale_price IS NULL OR sale_price >= 0),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (product_id, size, color)
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_variants_product_id ON public.product_variants(product_id);
+
+-- 7. inventory (one-to-one with product_variants for atomic row-level locking)
+CREATE TABLE IF NOT EXISTS public.inventory (
+  id TEXT PRIMARY KEY,
+  variant_id TEXT UNIQUE NOT NULL REFERENCES public.product_variants(id) ON DELETE CASCADE,
+  quantity_available INTEGER NOT NULL DEFAULT 0 CHECK (quantity_available >= 0),
+  low_stock_threshold INTEGER NOT NULL DEFAULT 5 CHECK (low_stock_threshold >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 8. discount_rules
+CREATE TABLE IF NOT EXISTS public.discount_rules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('product', 'category')),
+  target_id TEXT NOT NULL,
+  discount_type TEXT NOT NULL CHECK (discount_type IN ('percentage', 'fixed')),
+  value NUMERIC(10, 2) NOT NULL CHECK (value > 0),
+  starts_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  combinable BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_discount_rules_scope_target ON public.discount_rules(scope, target_id, is_enabled);
+
+-- 9. customers
+CREATE TABLE IF NOT EXISTS public.customers (
+  id TEXT PRIMARY KEY,
+  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  full_name TEXT NOT NULL,
+  email TEXT UNIQUE NOT NULL,
+  phone TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 10. orders
+CREATE TABLE IF NOT EXISTS public.orders (
+  id TEXT PRIMARY KEY,
+  order_number TEXT UNIQUE NOT NULL,
+  customer_id TEXT REFERENCES public.customers(id) ON DELETE SET NULL,
+  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  customer_name TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  customer_phone TEXT NOT NULL DEFAULT '',
+  shipping_address TEXT NOT NULL,
+  shipping_city TEXT NOT NULL,
+  shipping_state TEXT NOT NULL CHECK (char_length(shipping_state) = 2),
+  shipping_zip TEXT NOT NULL,
+  shipping_country TEXT NOT NULL DEFAULT 'US' CHECK (shipping_country = 'US'),
+  subtotal NUMERIC(10, 2) NOT NULL CHECK (subtotal >= 0),
+  discount_total NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (discount_total >= 0),
+  shipping_amount NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (shipping_amount >= 0),
+  tax_amount NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+  total_amount NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
+  currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  payment_method TEXT NOT NULL CHECK (payment_method IN ('paypal', 'stripe', 'payoneer')),
+  payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'authorized', 'paid', 'failed', 'refunded')),
+  order_status TEXT NOT NULL DEFAULT 'Pending' CHECK (order_status IN ('Pending', 'Paid', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Refunded')),
+  payment_reference_id TEXT,
+  tracking_number TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_email ON public.orders(customer_email);
+CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
+
+-- 11. order_items
+CREATE TABLE IF NOT EXISTS public.order_items (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  product_id TEXT REFERENCES public.products(id) ON DELETE SET NULL,
+  variant_id TEXT REFERENCES public.product_variants(id) ON DELETE SET NULL,
+  product_title TEXT NOT NULL,
+  product_image TEXT NOT NULL DEFAULT '',
+  sku TEXT NOT NULL,
+  size TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'Default',
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  unit_price NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
+  discount_amount NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+  line_total NUMERIC(10, 2) NOT NULL CHECK (line_total >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON public.order_items(order_id);
+
+-- 12. payment_transactions (prevents duplicate payment captures/webhooks)
+CREATE TABLE IF NOT EXISTS public.payment_transactions (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('paypal', 'stripe', 'payoneer')),
+  provider_order_id TEXT,
+  provider_transaction_id TEXT,
+  idempotency_key TEXT UNIQUE NOT NULL,
+  event_type TEXT NOT NULL,
+  amount NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
+  currency TEXT NOT NULL DEFAULT 'USD',
+  status TEXT NOT NULL,
+  raw_payload JSONB NOT NULL DEFAULT '{}'::JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_tx_order_id ON public.payment_transactions(order_id);
+CREATE INDEX IF NOT EXISTS idx_payment_tx_provider_tx ON public.payment_transactions(provider, provider_transaction_id);
+
+-- 13. store_settings
+CREATE TABLE IF NOT EXISTS public.store_settings (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  store_name TEXT NOT NULL DEFAULT 'Zebra Creation',
+  currency TEXT NOT NULL DEFAULT 'USD',
+  country_only TEXT NOT NULL DEFAULT 'US',
+  flat_shipping_rate NUMERIC(10, 2) NOT NULL DEFAULT 8.95,
+  free_shipping_threshold NUMERIC(10, 2) NOT NULL DEFAULT 100.00,
+  default_tax_rate NUMERIC(6, 4) NOT NULL DEFAULT 0.0800,
+  state_tax_rates JSONB NOT NULL DEFAULT '{}'::JSONB,
+  low_stock_threshold INTEGER NOT NULL DEFAULT 5,
+  enforce_us_geo_restriction BOOLEAN NOT NULL DEFAULT FALSE,
+  support_email TEXT NOT NULL DEFAULT 'support@zebracreation.us',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- =============================================================================
+-- Transactional RPC: atomic stock decrement to prevent overselling under load
+-- =============================================================================
+CREATE OR REPLACE FUNCTION public.decrement_variant_stock(p_variant_id TEXT, p_qty INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_remaining INTEGER;
+BEGIN
+  IF p_qty <= 0 THEN
+    RAISE EXCEPTION 'Quantity must be positive';
+  END IF;
+
+  UPDATE public.inventory
+  SET quantity_available = quantity_available - p_qty,
+      updated_at = NOW()
+  WHERE variant_id = p_variant_id
+    AND quantity_available >= p_qty
+  RETURNING quantity_available INTO v_remaining;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Insufficient inventory for variant %', p_variant_id;
+  END IF;
+
+  RETURN v_remaining;
+END;
+$$;
+
+-- Helper function to check admin membership safely in RLS
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.admins a
+    WHERE a.is_active = TRUE
+      AND (a.user_id = auth.uid() OR lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+  );
+$$;
+
+-- =============================================================================
+-- Row Level Security (RLS)
+-- =============================================================================
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_images ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_variants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.inventory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.discount_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.store_settings ENABLE ROW LEVEL SECURITY;
+
+-- Public read access for published catalog only
+CREATE POLICY "Public reads published categories" ON public.categories
+  FOR SELECT USING (status = 'published' OR public.is_admin());
+CREATE POLICY "Admins manage categories" ON public.categories
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads published products" ON public.products
+  FOR SELECT USING (status = 'published' OR public.is_admin());
+CREATE POLICY "Admins manage products" ON public.products
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads published product images" ON public.product_images
+  FOR SELECT USING (
+    EXISTS (SELECT 1 FROM public.products p WHERE p.id = product_id AND (p.status = 'published' OR public.is_admin()))
+  );
+CREATE POLICY "Admins manage product images" ON public.product_images
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads active variants of published products" ON public.product_variants
+  FOR SELECT USING (
+    is_active = TRUE AND EXISTS (SELECT 1 FROM public.products p WHERE p.id = product_id AND (p.status = 'published' OR public.is_admin()))
+  );
+CREATE POLICY "Admins manage product variants" ON public.product_variants
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads inventory for published products" ON public.inventory
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM public.product_variants v
+      JOIN public.products p ON p.id = v.product_id
+      WHERE v.id = variant_id AND (p.status = 'published' OR public.is_admin())
+    )
+  );
+CREATE POLICY "Admins manage inventory" ON public.inventory
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads enabled discount rules" ON public.discount_rules
+  FOR SELECT USING (is_enabled = TRUE OR public.is_admin());
+CREATE POLICY "Admins manage discount rules" ON public.discount_rules
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Public reads store settings" ON public.store_settings
+  FOR SELECT USING (TRUE);
+CREATE POLICY "Admins manage store settings" ON public.store_settings
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Profiles & Customers
+CREATE POLICY "Users read own profile" ON public.profiles
+  FOR SELECT USING (auth.uid() = id OR public.is_admin());
+CREATE POLICY "Users update own profile" ON public.profiles
+  FOR UPDATE USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+
+CREATE POLICY "Admins manage admins" ON public.admins
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Users read own customer record" ON public.customers
+  FOR SELECT USING (auth.uid() = user_id OR public.is_admin());
+CREATE POLICY "Admins manage customers" ON public.customers
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Orders & Order Items (customers see only their own orders; writes happen server-side via service role)
+CREATE POLICY "Users read own orders" ON public.orders
+  FOR SELECT USING (auth.uid() = user_id OR public.is_admin());
+CREATE POLICY "Admins manage orders" ON public.orders
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Users read own order items" ON public.order_items
+  FOR SELECT USING (
+    EXISTS (SELECT 1 FROM public.orders o WHERE o.id = order_id AND (o.user_id = auth.uid() OR public.is_admin()))
+  );
+CREATE POLICY "Admins manage order items" ON public.order_items
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY "Admins read payment transactions" ON public.payment_transactions
+  FOR SELECT USING (public.is_admin());

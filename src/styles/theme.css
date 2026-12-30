@@ -1212,3 +1212,331 @@ summary:focus-visible {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ========================================================================
+   Storefront Commerce Extensions (Checkout, Live Stock, Admin Dashboard)
+   Strictly reuses existing Zebra Creation design tokens & typography.
+   ======================================================================== */
+.zc-stock-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--zc-ink);
+}
+
+.zc-stock-line--low {
+  color: var(--zc-primary);
+}
+
+.zc-stock-line--out {
+  color: #9e2a2b;
+}
+
+.zc-savings-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(148, 30, 118, 0.09);
+  color: var(--zc-primary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.zc-pdp-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.zc-pdp-thumb {
+  width: 68px;
+  height: 86px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--zc-surface-card);
+  cursor: pointer;
+}
+
+.zc-pdp-thumb--active {
+  border-color: var(--zc-primary);
+}
+
+.zc-pdp-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.zc-checkout-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 0.9fr;
+  gap: 28px;
+  align-items: start;
+}
+
+.zc-card-panel {
+  background: var(--zc-paper);
+  border: 1px solid var(--zc-line);
+  border-radius: 22px;
+  padding: clamp(20px, 3vw, 32px);
+  box-shadow: var(--zc-soft-shadow);
+}
+
+.zc-card-panel--lilac {
+  background: var(--zc-lilac);
+  border-color: transparent;
+}
+
+.zc-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.zc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zc-field--full {
+  grid-column: 1 / -1;
+}
+
+.zc-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--zc-ink);
+}
+
+.zc-input--sm {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 0.85rem;
+}
+
+.zc-payment-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zc-pay-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--zc-line);
+  border-radius: 14px;
+  background: var(--zc-paper);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.zc-pay-option--active {
+  border-color: var(--zc-primary);
+  background: rgba(148, 30, 118, 0.045);
+  box-shadow: 0 0 0 1px var(--zc-primary);
+}
+
+.zc-pay-meta {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--zc-muted);
+}
+
+.zc-summary-item {
+  display: grid;
+  grid-template-columns: 60px 1fr auto;
+  gap: 12px;
+  align-items: start;
+}
+
+.zc-summary-item__img {
+  width: 60px;
+  height: 76px;
+  border-radius: 10px;
+  object-fit: cover;
+  object-position: center top;
+  background: var(--zc-surface-card);
+}
+
+.zc-summary-totals {
+  border-top: 1px solid var(--zc-line);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zc-summary-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.92rem;
+  color: var(--zc-ink);
+}
+
+.zc-summary-row--total {
+  border-top: 1px solid var(--zc-line);
+  padding-top: 10px;
+  margin-top: 4px;
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+
+.zc-alert {
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.zc-alert--error {
+  background: #fdecec;
+  color: #842029;
+  border: 1px solid #f5c2c7;
+}
+
+.zc-alert--ok {
+  background: #eaf6ee;
+  color: #14532d;
+  border: 1px solid #badbcc;
+}
+
+.zc-alert--info {
+  background: var(--zc-cream);
+  color: var(--zc-ink);
+  border: 1px solid rgba(53, 53, 53, 0.12);
+}
+
+/* Admin Dashboard */
+.zc-admin-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.zc-admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.zc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.zc-kpi-card {
+  background: var(--zc-lilac);
+  border-radius: 18px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zc-kpi-val {
+  font-family: var(--zc-font-heading);
+  font-size: 2rem;
+  line-height: 1.1;
+  color: var(--zc-ink);
+}
+
+.zc-kpi-sub {
+  font-size: 0.8rem;
+  color: var(--zc-muted);
+}
+
+.zc-admin-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+.zc-table-wrap {
+  overflow-x: auto;
+}
+
+.zc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.zc-table th {
+  text-align: left;
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--zc-line);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--zc-muted);
+}
+
+.zc-table td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--zc-line);
+  vertical-align: middle;
+}
+
+.zc-admin-thumb {
+  width: 44px;
+  height: 58px;
+  object-fit: cover;
+  object-position: center top;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.zc-status-pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--zc-lilac);
+  color: var(--zc-ink);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.zc-status-pill--ok {
+  background: rgba(148, 30, 118, 0.1);
+  color: var(--zc-primary);
+}
+
+@media (max-width: 960px) {
+  .zc-checkout-grid,
+  .zc-admin-two-col {
+    grid-template-columns: 1fr;
+  }
+  .zc-kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .zc-form-grid,
+  .zc-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
