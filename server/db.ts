@@ -615,7 +615,16 @@ export async function saveNewsletterSubscriber(email: string): Promise<DbNewslet
     email: email.toLowerCase().trim(),
     created_at: new Date().toISOString(),
   };
-  if (isSupabaseConfigured()) return record;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('newsletter_subscribers')
+      .upsert(record, { onConflict: 'email' })
+      .select()
+      .single();
+    if (error) throw new Error('Failed to save newsletter subscription.');
+    return data as DbNewsletterSubscriber;
+  }
   return withStoreLock((state) => {
     const existing = state.newsletter_subscribers.find((s) => s.email === record.email);
     if (existing) return existing;
@@ -630,9 +639,50 @@ export async function saveContactMessage(msg: Omit<DbContactMessage, 'id' | 'cre
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     created_at: new Date().toISOString(),
   };
-  if (isSupabaseConfigured()) return record;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('contact_messages')
+      .insert(record)
+      .select()
+      .single();
+    if (error) throw new Error('Failed to save contact message.');
+    return data as DbContactMessage;
+  }
   return withStoreLock((state) => {
     state.contact_messages.unshift(record);
     return record;
   });
+}
+
+export async function getOrdersForCustomer(userId: string): Promise<Array<DbOrder & { items: DbOrderItem[] }>> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data: orders, error } = await sb
+      .from('orders')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    if (error || !orders) return [];
+    const orderIds = orders.map((o) => o.id as string);
+    const { data: items } = orderIds.length
+      ? await sb.from('order_items').select('*').in('order_id', orderIds)
+      : { data: [] };
+    return (orders as DbOrder[]).map((o) => ({
+      ...o,
+      subtotal: Number(o.subtotal),
+      discount_total: Number(o.discount_total),
+      shipping_amount: Number(o.shipping_amount),
+      tax_amount: Number(o.tax_amount),
+      total_amount: Number(o.total_amount),
+      items: ((items ?? []) as DbOrderItem[]).filter((i) => i.order_id === o.id),
+    }));
+  }
+  const state = await ensureLocalState();
+  return state.orders
+    .filter((o) => o.user_id === userId)
+    .map((o) => ({
+      ...o,
+      items: state.order_items.filter((i) => i.order_id === o.id),
+    }));
 }

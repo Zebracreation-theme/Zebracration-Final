@@ -13,6 +13,7 @@ import {
   deleteDiscountRuleById,
   deleteProductById,
   finalizePaidOrder,
+  getOrdersForCustomer,
   getStorageMode,
   getSupabaseAdmin,
   isSupabaseConfigured,
@@ -438,6 +439,18 @@ async function startServer() {
       return;
     }
 
+    let customerUserId: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (isSupabaseConfigured() && authHeader?.startsWith('Bearer ')) {
+      try {
+        const sb = getSupabaseAdmin()!;
+        const { data } = await sb.auth.getUser(authHeader.slice(7).trim());
+        if (data.user?.id) customerUserId = data.user.id;
+      } catch {
+        // guest checkout continues normally
+      }
+    }
+
     const now = new Date().toISOString();
     const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}${String(
@@ -448,7 +461,7 @@ async function startServer() {
       id: orderId,
       order_number: orderNumber,
       customer_id: `cust-${customer.email.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}`,
-      user_id: null,
+      user_id: customerUserId,
       customer_name: customer.fullName,
       customer_email: customer.email.toLowerCase(),
       customer_phone: customer.phone,
@@ -788,6 +801,93 @@ async function startServer() {
       paymentMethod: order.payment_method,
       createdAt: order.created_at,
     });
+  });
+
+  // ---------------- Customer Supabase Auth & Own Orders ----------------
+
+  app.post('/api/auth/customer/signup', authLimiter, async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({
+        error: 'Supabase Auth is not yet configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets.',
+      });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      password: z.string().min(8, 'Password must be at least 8 characters.').max(120),
+      fullName: z.string().trim().min(2).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid signup fields.' });
+      return;
+    }
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.auth.signUp({
+      email: parsed.data.email.toLowerCase(),
+      password: parsed.data.password,
+      options: { data: { full_name: parsed.data.fullName } },
+    });
+    if (error) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    res.status(201).json({
+      user: data.user ? { id: data.user.id, email: data.user.email } : null,
+      token: data.session?.access_token ?? null,
+      confirmationRequired: !data.session,
+    });
+  });
+
+  app.post('/api/auth/customer/login', authLimiter, async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({
+        error: 'Supabase Auth is not yet configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets.',
+      });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      password: z.string().min(1).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.auth.signInWithPassword({
+      email: parsed.data.email.toLowerCase(),
+      password: parsed.data.password,
+    });
+    if (error || !data.session || !data.user) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    res.json({
+      token: data.session.access_token,
+      user: { id: data.user.id, email: data.user.email },
+    });
+  });
+
+  app.get('/api/customer/orders', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+    if (error || !data.user?.id) {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+      return;
+    }
+    const orders = await getOrdersForCustomer(data.user.id);
+    res.json({ orders });
   });
 
   // ---------------- Admin Authentication ----------------
