@@ -632,8 +632,14 @@ export async function finalizePaidOrder(params: {
     const order = state.orders.find((o) => o.id === params.orderId);
     if (!order) return { status: 'not_found', alreadyProcessed: false, order: null };
 
+    const normalizedProvider = params.provider.trim().toLowerCase();
+    const normalizedTxId = params.providerTransactionId?.trim() || null;
     const duplicate = state.payment_transactions.find(
-      (tx) => tx.idempotency_key === params.idempotencyKey,
+      (tx) =>
+        tx.idempotency_key === params.idempotencyKey ||
+        (Boolean(normalizedTxId) &&
+          tx.provider.trim().toLowerCase() === normalizedProvider &&
+          tx.provider_transaction_id === normalizedTxId),
     );
     if (duplicate || order.payment_status === 'paid') {
       return { status: 'already_processed', alreadyProcessed: true, order };
@@ -669,7 +675,11 @@ export async function finalizePaidOrder(params: {
       };
     }
 
-    if (!Number.isFinite(params.amount) || params.amount <= 0 || Math.abs(params.amount - order.total_amount) > 0.01) {
+    if (
+      !Number.isFinite(params.amount) ||
+      params.amount <= 0 ||
+      Math.round(params.amount * 100) !== Math.round(order.total_amount * 100)
+    ) {
       return {
         status: 'amount_mismatch',
         alreadyProcessed: false,

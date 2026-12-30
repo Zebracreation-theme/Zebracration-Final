@@ -62,30 +62,43 @@ function getStripe(): Stripe | null {
 }
 
 /**
- * Builds a PayPal REST v2 purchase_unit amount object where
- * item_total - discount + shipping + tax_total === value exactly (to the cent).
+ * Verifies exact USD cent-level equality between an actual provider amount and DB order total.
  */
-export function buildPayPalAmountBreakdown(order: Pick<DbOrder, 'subtotal' | 'discount_total' | 'shipping_amount' | 'tax_amount' | 'total_amount'>) {
+export function isExactUsdAmount(actual: number, expected: number): boolean {
+  if (!Number.isFinite(actual) || !Number.isFinite(expected) || actual <= 0 || expected <= 0) {
+    return false;
+  }
+  return Math.round(actual * 100) === Math.round(expected * 100);
+}
+
+/**
+ * Builds a PayPal REST v2 purchase_unit amount object where
+ * item_total - discount + shipping + tax_total === total_amount to the exact cent.
+ * Note: DbOrder.subtotal stores the net (post-discount) merchandise total from pricing.ts,
+ * so PayPal gross item_total = net subtotal + discount_total.
+ */
+export function buildPayPalAmountBreakdown(
+  order: Pick<DbOrder, 'subtotal' | 'discount_total' | 'shipping_amount' | 'tax_amount' | 'total_amount'>,
+) {
   const toCents = (n: number) => Math.max(0, Math.round(Number(n || 0) * 100));
   const fmt = (cents: number) => (cents / 100).toFixed(2);
 
-  const itemTotalCents = toCents(order.subtotal);
-  const discountCents = Math.min(itemTotalCents, toCents(order.discount_total));
+  const netSubtotalCents = toCents(order.subtotal);
+  const discountCents = toCents(order.discount_total);
+  const grossItemTotalCents = netSubtotalCents + discountCents;
   const shippingCents = toCents(order.shipping_amount);
   const taxCents = toCents(order.tax_amount);
-  const computedTotalCents = Math.max(0, itemTotalCents - discountCents + shippingCents + taxCents);
   const orderTotalCents = toCents(order.total_amount);
 
-  // Reconcile any rounding difference of at most a few cents cleanly against total
-  if (Math.abs(computedTotalCents - orderTotalCents) > 2) {
+  const computedTotalCents = netSubtotalCents + shippingCents + taxCents;
+  if (computedTotalCents !== orderTotalCents || orderTotalCents <= 0) {
     throw new Error(
       `Order amount breakdown does not reconcile (expected ${fmt(orderTotalCents)}, breakdown ${fmt(computedTotalCents)}).`,
     );
   }
 
-  const finalTotalCents = computedTotalCents;
   const breakdown: Record<string, { currency_code: 'USD'; value: string }> = {
-    item_total: { currency_code: 'USD', value: fmt(itemTotalCents) },
+    item_total: { currency_code: 'USD', value: fmt(grossItemTotalCents) },
     shipping: { currency_code: 'USD', value: fmt(shippingCents) },
     tax_total: { currency_code: 'USD', value: fmt(taxCents) },
   };
@@ -95,7 +108,7 @@ export function buildPayPalAmountBreakdown(order: Pick<DbOrder, 'subtotal' | 'di
 
   return {
     currency_code: 'USD' as const,
-    value: fmt(finalTotalCents),
+    value: fmt(orderTotalCents),
     breakdown,
   };
 }
@@ -183,6 +196,7 @@ export async function capturePayPalOrder(paypalOrderId: string) {
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
+      'PayPal-Request-Id': `zc-capture-${paypalOrderId}`,
     },
   });
   const data = (await res.json()) as {
@@ -213,9 +227,23 @@ export async function capturePayPalOrder(paypalOrderId: string) {
     orderId: capture?.custom_id ?? unit?.custom_id ?? null,
     referenceId: unit?.reference_id ?? null,
     captureId: capture?.id ?? null,
-    capturedAmount: capture ? Number(capture.amount.value) : 0,
-    currency: (capture?.amount.currency_code ?? '').toUpperCase(),
+    capturedAmount: capture?.amount?.value ? Number(capture.amount.value) : 0,
+    currency: (capture?.amount?.currency_code ?? '').toUpperCase(),
   };
+}
+
+function readHeaderCaseInsensitive(
+  headers: Record<string, string | string[] | undefined>,
+  targetKey: string,
+): string | undefined {
+  const lower = targetKey.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) {
+      const val = Array.isArray(v) ? v[0] : v;
+      return typeof val === 'string' ? val.trim() : undefined;
+    }
+  }
+  return undefined;
 }
 
 export async function verifyPayPalWebhookSignature(
@@ -224,12 +252,28 @@ export async function verifyPayPalWebhookSignature(
 ): Promise<boolean> {
   const webhookId = process.env.PAYPAL_WEBHOOK_ID?.trim();
   if (!webhookId || !isPayPalConfigured()) return false;
+
+  const authAlgo = readHeaderCaseInsensitive(headers, 'paypal-auth-algo');
+  const certUrl = readHeaderCaseInsensitive(headers, 'paypal-cert-url');
+  const transmissionId = readHeaderCaseInsensitive(headers, 'paypal-transmission-id');
+  const transmissionSig = readHeaderCaseInsensitive(headers, 'paypal-transmission-sig');
+  const transmissionTime = readHeaderCaseInsensitive(headers, 'paypal-transmission-time');
+
+  if (!authAlgo || !certUrl || !transmissionId || !transmissionSig || !transmissionTime) {
+    return false;
+  }
+
+  try {
+    const parsedCert = new URL(certUrl);
+    if (parsedCert.protocol !== 'https:' || !parsedCert.hostname.endsWith('.paypal.com')) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
   try {
     const token = await getPayPalAccessToken();
-    const read = (key: string) => {
-      const val = headers[key];
-      return Array.isArray(val) ? val[0] : val;
-    };
     const res = await fetch(`${getPayPalBaseUrl()}/v1/notifications/verify-webhook-signature`, {
       method: 'POST',
       headers: {
@@ -237,11 +281,11 @@ export async function verifyPayPalWebhookSignature(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        auth_algo: read('paypal-auth-algo'),
-        cert_url: read('paypal-cert-url'),
-        transmission_id: read('paypal-transmission-id'),
-        transmission_sig: read('paypal-transmission-sig'),
-        transmission_time: read('paypal-transmission-time'),
+        auth_algo: authAlgo,
+        cert_url: certUrl,
+        transmission_id: transmissionId,
+        transmission_sig: transmissionSig,
+        transmission_time: transmissionTime,
         webhook_id: webhookId,
         webhook_event: rawEvent,
       }),
@@ -265,36 +309,44 @@ export async function createStripeCheckoutSession(
   if (!stripe) {
     throw new Error('Stripe credentials are not configured on the server.');
   }
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    customer_email: order.customer_email,
-    shipping_address_collection: { allowed_countries: ['US'] },
-    metadata: { orderId: order.id, orderNumber: order.order_number },
-    line_items: [
-      {
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(order.total_amount * 100),
-          product_data: {
-            name: `Zebra Creation Order ${order.order_number}`,
-            description: 'US Domestic Order (includes applicable discounts, shipping & tax)',
+  const unitAmountCents = Math.round(Number(order.total_amount) * 100);
+  if (!Number.isFinite(unitAmountCents) || unitAmountCents <= 0) {
+    throw new Error('Invalid order total for Stripe Checkout.');
+  }
+  const session = await stripe.checkout.sessions.create(
+    {
+      mode: 'payment',
+      customer_email: order.customer_email,
+      shipping_address_collection: { allowed_countries: ['US'] },
+      metadata: { orderId: order.id, orderNumber: order.order_number },
+      line_items: [
+        {
+          price_data: {
+            currency: 'usd',
+            unit_amount: unitAmountCents,
+            product_data: {
+              name: `Zebra Creation Order ${order.order_number}`,
+              description: 'US Domestic Order (includes applicable discounts, shipping & tax)',
+            },
           },
+          quantity: 1,
         },
-        quantity: 1,
-      },
-    ],
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-  });
+      ],
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    },
+    { idempotencyKey: `zc-stripe-session-${order.id}` },
+  );
   return { sessionId: session.id, url: session.url };
 }
 
 export function verifyStripeWebhookEvent(rawBody: Buffer, signature: string | undefined): Stripe.Event | null {
-  const stripe = getStripe();
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-  if (!stripe || !webhookSecret || !signature) return null;
+  const sig = signature?.trim();
+  if (!webhookSecret || !sig || !rawBody || rawBody.length === 0) return null;
   try {
-    return stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+    const webhooks = getStripe()?.webhooks ?? Stripe.webhooks;
+    return webhooks.constructEvent(rawBody, sig, webhookSecret);
   } catch {
     return null;
   }
@@ -361,12 +413,17 @@ export async function createPayoneerCheckoutSession(
 
 export function verifyPayoneerWebhookSignature(rawBody: Buffer, signature: string | undefined): boolean {
   const secret = process.env.PAYONEER_WEBHOOK_SECRET?.trim();
-  if (!secret || !signature) return false;
-  const normalizedSig = signature.trim().toLowerCase();
+  if (!secret || !signature || !rawBody || rawBody.length === 0) return false;
+  let normalizedSig = signature.trim().toLowerCase();
+  if (normalizedSig.startsWith('sha256=')) {
+    normalizedSig = normalizedSig.slice(7);
+  }
+  if (!/^[a-f0-9]{64}$/.test(normalizedSig)) return false;
+
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex').toLowerCase();
   try {
-    const a = Buffer.from(expected, 'utf8');
-    const b = Buffer.from(normalizedSig, 'utf8');
+    const a = Buffer.from(expected, 'hex');
+    const b = Buffer.from(normalizedSig, 'hex');
     if (a.length !== b.length) return false;
     return crypto.timingSafeEqual(a, b);
   } catch {

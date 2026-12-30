@@ -42,6 +42,7 @@ import {
   createStripeCheckoutSession,
   getPaymentProviderConfig,
   getPayPalMode,
+  isExactUsdAmount,
   isPayoneerConfigured,
   isPayPalConfigured,
   isStripeConfigured,
@@ -680,11 +681,15 @@ async function startServer() {
         res.status(400).json({ error: `PayPal payment not completed (${capture.captureStatus || capture.status}).` });
         return;
       }
+      if (!capture.captureId) {
+        res.status(400).json({ error: 'PayPal capture transaction ID missing.' });
+        return;
+      }
       if (!capture.orderId || capture.orderId !== order.id) {
         res.status(400).json({ error: 'PayPal order custom reference mismatch.' });
         return;
       }
-      if (capture.currency !== 'USD' || Math.abs(capture.capturedAmount - order.total_amount) > 0.01) {
+      if (capture.currency !== 'USD' || !isExactUsdAmount(capture.capturedAmount, order.total_amount)) {
         res.status(400).json({ error: 'Captured amount mismatch. Payment flagged for review.' });
         return;
       }
