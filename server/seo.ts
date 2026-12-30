@@ -28,8 +28,11 @@ export function buildRobotsTxt(reqHost?: string, proto?: string): string {
 
 export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?: string): string {
   const baseUrl = resolveBaseUrl(reqHost, proto);
-  const publishedProducts = state.products.filter((p) => p.status === 'published');
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
+  const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
+  const publishedProducts = state.products.filter(
+    (p) => p.status === 'published' && (!p.category_id || publishedCategoryIds.has(p.category_id)),
+  );
   const today = new Date().toISOString().slice(0, 10);
 
   const entries: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
@@ -84,8 +87,11 @@ export function injectSeoIntoHtml(
   proto?: string,
 ): string {
   const baseUrl = resolveBaseUrl(reqHost, proto);
-  const publishedProducts = state.products.filter((p) => p.status === 'published');
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
+  const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
+  const publishedProducts = state.products.filter(
+    (p) => p.status === 'published' && (!p.category_id || publishedCategoryIds.has(p.category_id)),
+  );
 
   let title = 'Zebra Creation — Teacher Dresses & Subject-Inspired Prints USA';
   let description =

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type PostgrestError, type SupabaseClient } from '@supabase/supabase-js';
 import { createInitialSeedState } from './seedData.ts';
 import type {
   DbAdmin,
@@ -22,6 +22,21 @@ import type {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'zebra-store.json');
+
+const DEFAULT_STORE_SETTINGS: DbStoreSettings = {
+  id: 'default',
+  store_name: 'Zebra Creation',
+  currency: 'USD',
+  country_only: 'US',
+  flat_shipping_rate: 8.95,
+  free_shipping_threshold: 100.0,
+  default_tax_rate: 0.06,
+  state_tax_rates: {},
+  low_stock_threshold: 5,
+  enforce_us_geo_restriction: false,
+  support_email: 'support@zebracreation.us',
+  updated_at: new Date().toISOString(),
+};
 
 let supabaseClient: SupabaseClient | null = null;
 
@@ -45,7 +60,76 @@ export function getStorageMode(): 'supabase' | 'local' {
   return isSupabaseConfigured() ? 'supabase' : 'local';
 }
 
-// Mutex queue to prevent race conditions and overselling during simultaneous requests
+function assertNoDbError(context: string, error: PostgrestError | null): void {
+  if (!error) return;
+  const code = error.code ? ` [${error.code}]` : '';
+  const missingTableHint =
+    error.code === '42P01' || error.code === 'PGRST205'
+      ? ' (table missing — apply pending Supabase migrations)'
+      : error.code === 'PGRST202' || error.code === '42883'
+        ? ' (RPC function missing — apply pending Supabase migrations)'
+        : '';
+  throw new Error(`Supabase query failed for ${context}${code}: ${error.message}${missingTableHint}`);
+}
+
+function normalizeProduct(p: DbProduct): DbProduct {
+  return {
+    ...p,
+    regular_price: Number(p.regular_price),
+    sale_price: p.sale_price !== null && p.sale_price !== undefined ? Number(p.sale_price) : null,
+  };
+}
+
+function normalizeVariant(v: DbProductVariant): DbProductVariant {
+  return {
+    ...v,
+    regular_price: Number(v.regular_price),
+    sale_price: v.sale_price !== null && v.sale_price !== undefined ? Number(v.sale_price) : null,
+  };
+}
+
+function normalizeInventory(inv: DbInventory): DbInventory {
+  return {
+    ...inv,
+    quantity_available: Number(inv.quantity_available),
+    low_stock_threshold: Number(inv.low_stock_threshold),
+  };
+}
+
+function normalizeOrder(o: DbOrder): DbOrder {
+  return {
+    ...o,
+    subtotal: Number(o.subtotal),
+    discount_total: Number(o.discount_total),
+    shipping_amount: Number(o.shipping_amount),
+    tax_amount: Number(o.tax_amount),
+    total_amount: Number(o.total_amount),
+  };
+}
+
+function normalizeOrderItem(i: DbOrderItem): DbOrderItem {
+  return {
+    ...i,
+    quantity: Number(i.quantity),
+    unit_price: Number(i.unit_price),
+    discount_amount: Number(i.discount_amount),
+    line_total: Number(i.line_total),
+  };
+}
+
+function normalizeSettings(s: DbStoreSettings): DbStoreSettings {
+  return {
+    ...s,
+    flat_shipping_rate: Number(s.flat_shipping_rate),
+    free_shipping_threshold: Number(s.free_shipping_threshold),
+    default_tax_rate: Number(s.default_tax_rate),
+    low_stock_threshold: Number(s.low_stock_threshold),
+    state_tax_rates:
+      s.state_tax_rates && typeof s.state_tax_rates === 'object' ? s.state_tax_rates : {},
+  };
+}
+
+// Mutex queue to prevent race conditions and overselling in local fallback mode
 let stateCache: LocalStoreState | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 
@@ -107,6 +191,8 @@ export async function readStore(): Promise<LocalStoreState> {
       paymentTxRes,
       settingsRes,
       adminsRes,
+      newsletterRes,
+      contactRes,
     ] = await Promise.all([
       sb.from('categories').select('*').order('sort_order', { ascending: true }),
       sb.from('products').select('*').order('created_at', { ascending: false }),
@@ -120,57 +206,55 @@ export async function readStore(): Promise<LocalStoreState> {
       sb.from('payment_transactions').select('*').order('created_at', { ascending: false }),
       sb.from('store_settings').select('*').eq('id', 'default').maybeSingle(),
       sb.from('admins').select('*'),
+      sb.from('newsletter_subscribers').select('*').order('created_at', { ascending: false }),
+      sb.from('contact_messages').select('*').order('created_at', { ascending: false }),
     ]);
 
-    const seed = createInitialSeedState();
+    // Strict error checking — never silently fall back to empty arrays or seed data on DB failures
+    assertNoDbError('categories', categoriesRes.error);
+    assertNoDbError('products', productsRes.error);
+    assertNoDbError('product_images', imagesRes.error);
+    assertNoDbError('product_variants', variantsRes.error);
+    assertNoDbError('inventory', inventoryRes.error);
+    assertNoDbError('discount_rules', discountsRes.error);
+    assertNoDbError('customers', customersRes.error);
+    assertNoDbError('orders', ordersRes.error);
+    assertNoDbError('order_items', orderItemsRes.error);
+    assertNoDbError('payment_transactions', paymentTxRes.error);
+    assertNoDbError('store_settings', settingsRes.error);
+    assertNoDbError('admins', adminsRes.error);
+    assertNoDbError('newsletter_subscribers', newsletterRes.error);
+    assertNoDbError('contact_messages', contactRes.error);
+
     return {
       admins: (adminsRes.data ?? []) as DbAdmin[],
-      categories: (categoriesRes.data ?? []) as DbCategory[],
-      products: ((productsRes.data ?? []) as DbProduct[]).map((p) => ({
-        ...p,
-        regular_price: Number(p.regular_price),
-        sale_price: p.sale_price !== null && p.sale_price !== undefined ? Number(p.sale_price) : null,
+      categories: ((categoriesRes.data ?? []) as DbCategory[]).map((c) => ({
+        ...c,
+        sort_order: Number(c.sort_order ?? 0),
       })),
-      product_images: (imagesRes.data ?? []) as DbProductImage[],
-      product_variants: ((variantsRes.data ?? []) as DbProductVariant[]).map((v) => ({
-        ...v,
-        regular_price: Number(v.regular_price),
-        sale_price: v.sale_price !== null && v.sale_price !== undefined ? Number(v.sale_price) : null,
+      products: ((productsRes.data ?? []) as DbProduct[]).map(normalizeProduct),
+      product_images: ((imagesRes.data ?? []) as DbProductImage[]).map((img) => ({
+        ...img,
+        sort_order: Number(img.sort_order ?? 0),
       })),
-      inventory: (inventoryRes.data ?? []) as DbInventory[],
+      product_variants: ((variantsRes.data ?? []) as DbProductVariant[]).map(normalizeVariant),
+      inventory: ((inventoryRes.data ?? []) as DbInventory[]).map(normalizeInventory),
       discount_rules: ((discountsRes.data ?? []) as DbDiscountRule[]).map((d) => ({
         ...d,
         value: Number(d.value),
       })),
       customers: (customersRes.data ?? []) as DbCustomer[],
-      orders: ((ordersRes.data ?? []) as DbOrder[]).map((o) => ({
-        ...o,
-        subtotal: Number(o.subtotal),
-        discount_total: Number(o.discount_total),
-        shipping_amount: Number(o.shipping_amount),
-        tax_amount: Number(o.tax_amount),
-        total_amount: Number(o.total_amount),
-      })),
-      order_items: ((orderItemsRes.data ?? []) as DbOrderItem[]).map((i) => ({
-        ...i,
-        unit_price: Number(i.unit_price),
-        discount_amount: Number(i.discount_amount),
-        line_total: Number(i.line_total),
-      })),
+      orders: ((ordersRes.data ?? []) as DbOrder[]).map(normalizeOrder),
+      order_items: ((orderItemsRes.data ?? []) as DbOrderItem[]).map(normalizeOrderItem),
       payment_transactions: ((paymentTxRes.data ?? []) as DbPaymentTransaction[]).map((tx) => ({
         ...tx,
         amount: Number(tx.amount),
       })),
       store_settings: settingsRes.data
-        ? {
-            ...(settingsRes.data as DbStoreSettings),
-            flat_shipping_rate: Number((settingsRes.data as DbStoreSettings).flat_shipping_rate),
-            free_shipping_threshold: Number((settingsRes.data as DbStoreSettings).free_shipping_threshold),
-            default_tax_rate: Number((settingsRes.data as DbStoreSettings).default_tax_rate),
-          }
-        : seed.store_settings,
-      newsletter_subscribers: [],
-      contact_messages: [],
+        ? normalizeSettings(settingsRes.data as DbStoreSettings)
+        : { ...DEFAULT_STORE_SETTINGS },
+      newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
+      contact_messages: (contactRes.data ?? []) as DbContactMessage[],
     };
   }
   return ensureLocalState();
@@ -180,7 +264,7 @@ export async function saveAdminRecord(admin: DbAdmin): Promise<void> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { error } = await sb.from('admins').upsert(admin, { onConflict: 'email' });
-    if (error) throw new Error('Failed to save admin record');
+    assertNoDbError('admins (upsert)', error);
     return;
   }
   await withStoreLock((state) => {
@@ -197,8 +281,8 @@ export async function upsertCategory(category: DbCategory): Promise<DbCategory> 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { data, error } = await sb.from('categories').upsert(category).select().single();
-    if (error) throw new Error(error.message || 'Failed to save category');
-    return data as DbCategory;
+    assertNoDbError('categories (upsert)', error);
+    return { ...(data as DbCategory), sort_order: Number((data as DbCategory).sort_order ?? 0) };
   }
   return withStoreLock((state) => {
     const idx = state.categories.findIndex((c) => c.id === category.id);
@@ -215,7 +299,7 @@ export async function deleteCategoryById(id: string): Promise<boolean> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { error } = await sb.from('categories').delete().eq('id', id);
-    if (error) throw new Error(error.message || 'Failed to delete category');
+    assertNoDbError('categories (delete)', error);
     return true;
   }
   return withStoreLock((state) => {
@@ -225,6 +309,10 @@ export async function deleteCategoryById(id: string): Promise<boolean> {
   });
 }
 
+/**
+ * Atomically saves a product together with its gallery images, variants, and inventory
+ * using the transactional PostgreSQL `upsert_product_bundle` RPC.
+ */
 export async function upsertProductBundle(payload: {
   product: DbProduct;
   images: DbProductImage[];
@@ -233,32 +321,13 @@ export async function upsertProductBundle(payload: {
 }): Promise<void> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { error: prodErr } = await sb.from('products').upsert(payload.product);
-    if (prodErr) throw new Error(prodErr.message || 'Failed to save product');
-
-    await sb.from('product_images').delete().eq('product_id', payload.product.id);
-    if (payload.images.length > 0) {
-      const { error: imgErr } = await sb.from('product_images').insert(payload.images);
-      if (imgErr) throw new Error(imgErr.message || 'Failed to save product images');
-    }
-
-    const { data: existingVars } = await sb
-      .from('product_variants')
-      .select('id')
-      .eq('product_id', payload.product.id);
-    const keepIds = new Set(payload.variants.map((v) => v.id));
-    const toRemove = (existingVars ?? []).map((v) => v.id as string).filter((vid) => !keepIds.has(vid));
-    if (toRemove.length > 0) {
-      await sb.from('product_variants').delete().in('id', toRemove);
-    }
-    if (payload.variants.length > 0) {
-      const { error: varErr } = await sb.from('product_variants').upsert(payload.variants);
-      if (varErr) throw new Error(varErr.message || 'Failed to save product variants');
-    }
-    if (payload.inventory.length > 0) {
-      const { error: invErr } = await sb.from('inventory').upsert(payload.inventory, { onConflict: 'variant_id' });
-      if (invErr) throw new Error(invErr.message || 'Failed to save inventory');
-    }
+    const { error } = await sb.rpc('upsert_product_bundle', {
+      p_product: payload.product,
+      p_images: payload.images,
+      p_variants: payload.variants,
+      p_inventory: payload.inventory,
+    });
+    assertNoDbError('rpc:upsert_product_bundle', error);
     return;
   }
 
@@ -275,15 +344,31 @@ export async function upsertProductBundle(payload: {
       ...payload.images,
     ];
 
-    const oldVariantIds = new Set(
-      state.product_variants.filter((v) => v.product_id === payload.product.id).map((v) => v.id),
+    const keepIds = new Set(payload.variants.map((v) => v.id));
+    const referencedVariantIds = new Set(
+      state.order_items.map((oi) => oi.variant_id).filter((id): id is string => Boolean(id)),
     );
+    const removedToDeactivate = state.product_variants.filter(
+      (v) => v.product_id === payload.product.id && !keepIds.has(v.id) && referencedVariantIds.has(v.id),
+    );
+    const oldRemovedUnreferencedIds = new Set(
+      state.product_variants
+        .filter((v) => v.product_id === payload.product.id && !keepIds.has(v.id) && !referencedVariantIds.has(v.id))
+        .map((v) => v.id),
+    );
+
+    const deactivated = removedToDeactivate.map((v) => ({ ...v, is_active: false }));
     state.product_variants = [
       ...state.product_variants.filter((v) => v.product_id !== payload.product.id),
+      ...deactivated,
       ...payload.variants,
     ];
+
+    const newInvByVariant = new Map(payload.inventory.map((inv) => [inv.variant_id, inv]));
     state.inventory = [
-      ...state.inventory.filter((inv) => !oldVariantIds.has(inv.variant_id)),
+      ...state.inventory.filter(
+        (inv) => !oldRemovedUnreferencedIds.has(inv.variant_id) && !newInvByVariant.has(inv.variant_id),
+      ),
       ...payload.inventory,
     ];
   });
@@ -299,8 +384,8 @@ export async function updateProductStatus(id: string, status: 'draft' | 'publish
       .eq('id', id)
       .select()
       .maybeSingle();
-    if (error) throw new Error(error.message);
-    return data as DbProduct | null;
+    assertNoDbError('products (update status)', error);
+    return data ? normalizeProduct(data as DbProduct) : null;
   }
   return withStoreLock((state) => {
     const prod = state.products.find((p) => p.id === id);
@@ -315,7 +400,7 @@ export async function deleteProductById(id: string): Promise<boolean> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { error } = await sb.from('products').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    assertNoDbError('products (delete)', error);
     return true;
   }
   return withStoreLock((state) => {
@@ -348,8 +433,8 @@ export async function setVariantInventory(
       .eq('variant_id', variantId)
       .select()
       .maybeSingle();
-    if (error) throw new Error(error.message);
-    return data as DbInventory | null;
+    assertNoDbError('inventory (update)', error);
+    return data ? normalizeInventory(data as DbInventory) : null;
   }
   return withStoreLock((state) => {
     const inv = state.inventory.find((i) => i.variant_id === variantId);
@@ -367,8 +452,8 @@ export async function upsertDiscountRule(rule: DbDiscountRule): Promise<DbDiscou
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { data, error } = await sb.from('discount_rules').upsert(rule).select().single();
-    if (error) throw new Error(error.message);
-    return data as DbDiscountRule;
+    assertNoDbError('discount_rules (upsert)', error);
+    return { ...(data as DbDiscountRule), value: Number((data as DbDiscountRule).value) };
   }
   return withStoreLock((state) => {
     const idx = state.discount_rules.findIndex((d) => d.id === rule.id);
@@ -385,7 +470,7 @@ export async function deleteDiscountRuleById(id: string): Promise<boolean> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { error } = await sb.from('discount_rules').delete().eq('id', id);
-    if (error) throw new Error(error.message);
+    assertNoDbError('discount_rules (delete)', error);
     return true;
   }
   return withStoreLock((state) => {
@@ -399,8 +484,8 @@ export async function saveSettings(settings: DbStoreSettings): Promise<DbStoreSe
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const { data, error } = await sb.from('store_settings').upsert(settings).select().single();
-    if (error) throw new Error(error.message);
-    return data as DbStoreSettings;
+    assertNoDbError('store_settings (upsert)', error);
+    return normalizeSettings(data as DbStoreSettings);
   }
   return withStoreLock((state) => {
     state.store_settings = settings;
@@ -408,6 +493,10 @@ export async function saveSettings(settings: DbStoreSettings): Promise<DbStoreSe
   });
 }
 
+/**
+ * Atomically upserts the customer record, inserts the order, and inserts all order items
+ * via the transactional PostgreSQL `create_order_with_items` RPC.
+ */
 export async function createOrderRecord(payload: {
   customer: DbCustomer;
   order: DbOrder;
@@ -415,38 +504,64 @@ export async function createOrderRecord(payload: {
 }): Promise<DbOrder> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    await sb.from('customers').upsert(payload.customer, { onConflict: 'email' });
-    const { data: orderData, error: orderErr } = await sb
-      .from('orders')
-      .insert(payload.order)
-      .select()
-      .single();
-    if (orderErr) throw new Error(orderErr.message);
-    const { error: itemsErr } = await sb.from('order_items').insert(payload.items);
-    if (itemsErr) throw new Error(itemsErr.message);
-    return orderData as DbOrder;
+    const { data, error } = await sb.rpc('create_order_with_items', {
+      p_customer: payload.customer,
+      p_order: payload.order,
+      p_items: payload.items,
+    });
+    assertNoDbError('rpc:create_order_with_items', error);
+    if (!data) {
+      throw new Error('Order creation RPC returned no order record.');
+    }
+    return normalizeOrder(data as DbOrder);
   }
 
   return withStoreLock((state) => {
     const existingCustomer = state.customers.find(
       (c) => c.email.toLowerCase() === payload.customer.email.toLowerCase(),
     );
+    let canonicalCustomerId = payload.customer.id;
     if (existingCustomer) {
+      canonicalCustomerId = existingCustomer.id;
+      existingCustomer.user_id = payload.customer.user_id ?? existingCustomer.user_id;
       existingCustomer.full_name = payload.customer.full_name;
-      existingCustomer.phone = payload.customer.phone;
+      existingCustomer.phone = payload.customer.phone || existingCustomer.phone;
       existingCustomer.updated_at = payload.customer.updated_at;
     } else {
       state.customers.push(payload.customer);
     }
-    state.orders.unshift(payload.order);
+    const orderToSave: DbOrder = {
+      ...payload.order,
+      customer_id: canonicalCustomerId,
+    };
+    state.orders.unshift(orderToSave);
     state.order_items.push(...payload.items);
-    return payload.order;
+    return orderToSave;
   });
 }
 
+export type FinalizeOrderStatus =
+  | 'paid'
+  | 'already_processed'
+  | 'not_found'
+  | 'provider_mismatch'
+  | 'reference_mismatch'
+  | 'currency_mismatch'
+  | 'amount_mismatch'
+  | 'insufficient_stock';
+
+export interface FinalizeOrderResult {
+  status: FinalizeOrderStatus;
+  alreadyProcessed: boolean;
+  order: DbOrder | null;
+  insufficientStock?: string;
+  errorReason?: string;
+}
+
 /**
- * Atomically marks an order paid, records a unique payment transaction (idempotency),
- * and decrements inventory for every purchased variant — preventing double charges and overselling.
+ * Atomically locks the order, verifies provider/reference/currency/amount/idempotency,
+ * locks and checks every variant's inventory in deterministic order, deducts stock,
+ * inserts the payment transaction, and marks the order paid in ONE PostgreSQL transaction.
  */
 export async function finalizePaidOrder(params: {
   orderId: string;
@@ -456,108 +571,142 @@ export async function finalizePaidOrder(params: {
   idempotencyKey: string;
   eventType: string;
   amount: number;
+  currency?: string;
   rawPayload: Record<string, unknown>;
-}): Promise<{ alreadyProcessed: boolean; order: DbOrder | null; insufficientStock?: string }> {
-  const now = new Date().toISOString();
+}): Promise<FinalizeOrderResult> {
+  const currency = (params.currency ?? 'USD').toUpperCase();
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data: existingTx } = await sb
-      .from('payment_transactions')
-      .select('id')
-      .eq('idempotency_key', params.idempotencyKey)
-      .maybeSingle();
-
-    const { data: orderRow } = await sb
-      .from('orders')
-      .select('*')
-      .eq('id', params.orderId)
-      .maybeSingle();
-
-    if (!orderRow) return { alreadyProcessed: false, order: null };
-    if (existingTx || (orderRow as DbOrder).payment_status === 'paid') {
-      return { alreadyProcessed: true, order: orderRow as DbOrder };
-    }
-
-    const { data: items } = await sb
-      .from('order_items')
-      .select('*')
-      .eq('order_id', params.orderId);
-
-    for (const item of (items ?? []) as DbOrderItem[]) {
-      if (!item.variant_id) continue;
-      const { error: rpcErr } = await sb.rpc('decrement_variant_stock', {
-        p_variant_id: item.variant_id,
-        p_qty: item.quantity,
-      });
-      if (rpcErr) {
-        return {
-          alreadyProcessed: false,
-          order: orderRow as DbOrder,
-          insufficientStock: `Insufficient inventory for ${item.sku}`,
-        };
-      }
-    }
-
-    await sb.from('payment_transactions').insert({
-      id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      order_id: params.orderId,
-      provider: params.provider,
-      provider_order_id: params.providerOrderId,
-      provider_transaction_id: params.providerTransactionId,
-      idempotency_key: params.idempotencyKey,
-      event_type: params.eventType,
-      amount: params.amount,
-      currency: 'USD',
-      status: 'paid',
-      raw_payload: params.rawPayload,
-      created_at: now,
+    const { data, error } = await sb.rpc('finalize_paid_order', {
+      p_order_id: params.orderId,
+      p_provider: params.provider,
+      p_provider_order_id: params.providerOrderId,
+      p_provider_transaction_id: params.providerTransactionId,
+      p_idempotency_key: params.idempotencyKey,
+      p_event_type: params.eventType,
+      p_amount: params.amount,
+      p_currency: currency,
+      p_raw_payload: params.rawPayload,
     });
+    assertNoDbError('rpc:finalize_paid_order', error);
 
-    const { data: updatedOrder } = await sb
-      .from('orders')
-      .update({
-        payment_status: 'paid',
-        order_status: 'Paid',
-        payment_reference_id: params.providerTransactionId ?? params.providerOrderId,
-        updated_at: now,
-      })
-      .eq('id', params.orderId)
-      .select()
-      .single();
+    const payload = (data ?? {}) as {
+      status?: FinalizeOrderStatus;
+      message?: string;
+      order?: DbOrder;
+    };
+    const status = payload.status ?? 'not_found';
+    const order = payload.order ? normalizeOrder(payload.order) : null;
 
-    return { alreadyProcessed: false, order: updatedOrder as DbOrder };
+    if (status === 'insufficient_stock') {
+      return {
+        status,
+        alreadyProcessed: false,
+        order,
+        insufficientStock: payload.message || 'Insufficient inventory for one or more items.',
+      };
+    }
+    if (
+      status === 'provider_mismatch' ||
+      status === 'reference_mismatch' ||
+      status === 'currency_mismatch' ||
+      status === 'amount_mismatch'
+    ) {
+      return {
+        status,
+        alreadyProcessed: false,
+        order,
+        errorReason: payload.message || 'Payment verification mismatch.',
+      };
+    }
+    return {
+      status,
+      alreadyProcessed: status === 'already_processed',
+      order,
+    };
   }
 
-  return withStoreLock((state) => {
+  const now = new Date().toISOString();
+  return withStoreLock((state): FinalizeOrderResult => {
     const order = state.orders.find((o) => o.id === params.orderId);
-    if (!order) return { alreadyProcessed: false, order: null };
+    if (!order) return { status: 'not_found', alreadyProcessed: false, order: null };
 
     const duplicate = state.payment_transactions.find(
       (tx) => tx.idempotency_key === params.idempotencyKey,
     );
     if (duplicate || order.payment_status === 'paid') {
-      return { alreadyProcessed: true, order };
+      return { status: 'already_processed', alreadyProcessed: true, order };
     }
 
-    const items = state.order_items.filter((i) => i.order_id === params.orderId);
-    // Pre-check all variant stock levels atomically inside lock before deducting any
-    for (const item of items) {
+    if (params.provider.toLowerCase() !== order.payment_method.toLowerCase()) {
+      return {
+        status: 'provider_mismatch',
+        alreadyProcessed: false,
+        order,
+        errorReason: `Expected payment provider ${order.payment_method}, received ${params.provider}`,
+      };
+    }
+
+    if (
+      order.payment_reference_id &&
+      (!params.providerOrderId || params.providerOrderId !== order.payment_reference_id)
+    ) {
+      return {
+        status: 'reference_mismatch',
+        alreadyProcessed: false,
+        order,
+        errorReason: 'Payment reference does not match stored order reference.',
+      };
+    }
+
+    if (currency !== 'USD' || order.currency !== 'USD') {
+      return {
+        status: 'currency_mismatch',
+        alreadyProcessed: false,
+        order,
+        errorReason: `Expected USD currency, received ${currency}`,
+      };
+    }
+
+    if (!Number.isFinite(params.amount) || params.amount <= 0 || Math.abs(params.amount - order.total_amount) > 0.01) {
+      return {
+        status: 'amount_mismatch',
+        alreadyProcessed: false,
+        order,
+        errorReason: `Expected amount ${order.total_amount.toFixed(2)} USD, received ${Number(params.amount || 0).toFixed(2)} USD`,
+      };
+    }
+
+    // Aggregate requested quantities per variant_id in deterministic sorted order
+    const qtyMap = new Map<string, { qty: number; label: string }>();
+    for (const item of state.order_items.filter((i) => i.order_id === params.orderId)) {
       if (!item.variant_id) continue;
-      const inv = state.inventory.find((i) => i.variant_id === item.variant_id);
-      if (!inv || inv.quantity_available < item.quantity) {
+      const existing = qtyMap.get(item.variant_id);
+      if (existing) {
+        existing.qty += item.quantity;
+      } else {
+        qtyMap.set(item.variant_id, { qty: item.quantity, label: item.sku });
+      }
+    }
+
+    const sortedEntries = Array.from(qtyMap.entries()).sort(([a], [b]) => a.localeCompare(b));
+
+    for (const [variantId, req] of sortedEntries) {
+      const inv = state.inventory.find((i) => i.variant_id === variantId);
+      if (!inv || inv.quantity_available < req.qty) {
         return {
+          status: 'insufficient_stock',
           alreadyProcessed: false,
           order,
-          insufficientStock: `Insufficient stock for ${item.product_title} (${item.color} / ${item.size})`,
+          insufficientStock: `Insufficient inventory for ${req.label}`,
         };
       }
     }
 
-    for (const item of items) {
-      if (!item.variant_id) continue;
-      const inv = state.inventory.find((i) => i.variant_id === item.variant_id)!;
-      inv.quantity_available -= item.quantity;
+    for (const [variantId, req] of sortedEntries) {
+      const inv = state.inventory.find((i) => i.variant_id === variantId)!;
+      inv.quantity_available -= req.qty;
       inv.updated_at = now;
     }
 
@@ -569,7 +718,7 @@ export async function finalizePaidOrder(params: {
       provider_transaction_id: params.providerTransactionId,
       idempotency_key: params.idempotencyKey,
       event_type: params.eventType,
-      amount: params.amount,
+      amount: Math.round(params.amount * 100) / 100,
       currency: 'USD',
       status: 'paid',
       raw_payload: params.rawPayload,
@@ -578,10 +727,11 @@ export async function finalizePaidOrder(params: {
 
     order.payment_status = 'paid';
     order.order_status = 'Paid';
-    order.payment_reference_id = params.providerTransactionId ?? params.providerOrderId;
+    order.payment_reference_id =
+      params.providerTransactionId ?? params.providerOrderId ?? order.payment_reference_id;
     order.updated_at = now;
 
-    return { alreadyProcessed: false, order };
+    return { status: 'paid', alreadyProcessed: false, order };
   });
 }
 
@@ -598,8 +748,8 @@ export async function updateOrderRecord(
       .eq('id', id)
       .select()
       .maybeSingle();
-    if (error) throw new Error(error.message);
-    return data as DbOrder | null;
+    assertNoDbError('orders (update)', error);
+    return data ? normalizeOrder(data as DbOrder) : null;
   }
   return withStoreLock((state) => {
     const order = state.orders.find((o) => o.id === id);
@@ -622,7 +772,7 @@ export async function saveNewsletterSubscriber(email: string): Promise<DbNewslet
       .upsert(record, { onConflict: 'email' })
       .select()
       .single();
-    if (error) throw new Error('Failed to save newsletter subscription.');
+    assertNoDbError('newsletter_subscribers (upsert)', error);
     return data as DbNewsletterSubscriber;
   }
   return withStoreLock((state) => {
@@ -646,7 +796,7 @@ export async function saveContactMessage(msg: Omit<DbContactMessage, 'id' | 'cre
       .insert(record)
       .select()
       .single();
-    if (error) throw new Error('Failed to save contact message.');
+    assertNoDbError('contact_messages (insert)', error);
     return data as DbContactMessage;
   }
   return withStoreLock((state) => {
@@ -658,31 +808,34 @@ export async function saveContactMessage(msg: Omit<DbContactMessage, 'id' | 'cre
 export async function getOrdersForCustomer(userId: string): Promise<Array<DbOrder & { items: DbOrderItem[] }>> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data: orders, error } = await sb
+    const { data: orders, error: ordersErr } = await sb
       .from('orders')
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: false });
-    if (error || !orders) return [];
-    const orderIds = orders.map((o) => o.id as string);
-    const { data: items } = orderIds.length
-      ? await sb.from('order_items').select('*').in('order_id', orderIds)
-      : { data: [] };
-    return (orders as DbOrder[]).map((o) => ({
-      ...o,
-      subtotal: Number(o.subtotal),
-      discount_total: Number(o.discount_total),
-      shipping_amount: Number(o.shipping_amount),
-      tax_amount: Number(o.tax_amount),
-      total_amount: Number(o.total_amount),
-      items: ((items ?? []) as DbOrderItem[]).filter((i) => i.order_id === o.id),
+    assertNoDbError('orders (customer lookup)', ordersErr);
+
+    const safeOrders = (orders ?? []) as DbOrder[];
+    if (safeOrders.length === 0) return [];
+
+    const orderIds = safeOrders.map((o) => o.id);
+    const { data: items, error: itemsErr } = await sb
+      .from('order_items')
+      .select('*')
+      .in('order_id', orderIds);
+    assertNoDbError('order_items (customer lookup)', itemsErr);
+
+    const normalizedItems = ((items ?? []) as DbOrderItem[]).map(normalizeOrderItem);
+    return safeOrders.map((o) => ({
+      ...normalizeOrder(o),
+      items: normalizedItems.filter((i) => i.order_id === o.id),
     }));
   }
   const state = await ensureLocalState();
   return state.orders
     .filter((o) => o.user_id === userId)
     .map((o) => ({
-      ...o,
-      items: state.order_items.filter((i) => i.order_id === o.id),
+      ...normalizeOrder(o),
+      items: state.order_items.filter((i) => i.order_id === o.id).map(normalizeOrderItem),
     }));
 }

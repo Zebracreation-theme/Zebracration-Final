@@ -11,6 +11,7 @@ import {
   Layers,
   LayoutGrid,
   Palette,
+  Ruler,
   Shirt,
   Sparkles,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import { Footer } from './components/Footer';
 import { ProductCard } from './components/ProductCard';
 import { CartDrawer } from './components/CartDrawer';
 import { SearchModal } from './components/SearchModal';
+import { SizeGuideModal } from './components/SizeGuideModal';
 import { CheckoutView } from './components/CheckoutView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
@@ -141,6 +143,7 @@ export function App() {
   });
   const [cartOpen, setCartOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [openFaq, setOpenFaq] = useState<string | null>(null);
   const [selectedSize, setSelectedSize] = useState('');
   const [selectedColor, setSelectedColor] = useState('');
@@ -205,6 +208,7 @@ export function App() {
       setSelectedImageIdx(0);
       setStockNotice(null);
     }
+    setSizeGuideOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -1014,18 +1018,28 @@ export function App() {
 
                     {/* Size Selector */}
                     <div style={{ marginBottom: 24 }}>
-                      <span
-                        style={{
-                          display: 'block',
-                          fontSize: '0.8rem',
-                          fontWeight: 700,
-                          letterSpacing: '0.1em',
-                          textTransform: 'uppercase',
-                          color: 'var(--zc-ink)',
-                        }}
-                      >
-                        Select Size · {selectedSize}
-                      </span>
+                      <div className="zc-size-head">
+                        <span
+                          style={{
+                            display: 'block',
+                            fontSize: '0.8rem',
+                            fontWeight: 700,
+                            letterSpacing: '0.1em',
+                            textTransform: 'uppercase',
+                            color: 'var(--zc-ink)',
+                          }}
+                        >
+                          Select Size · {selectedSize}
+                        </span>
+                        <button
+                          type="button"
+                          className="zc-size-guide-trigger"
+                          onClick={() => setSizeGuideOpen(true)}
+                        >
+                          <Ruler size={14} strokeWidth={2} aria-hidden="true" />
+                          Size Guide
+                        </button>
+                      </div>
                       <div className="zc-size-row">
                         {activeProduct.sizes.map((size) => {
                           const vForSize = activeProduct.variants.find(
@@ -1309,6 +1323,17 @@ export function App() {
         onClose={() => setSearchOpen(false)}
         onSelectProduct={(handle) => navigate({ name: 'product', handle })}
       />
+
+      {activeProduct && (
+        <SizeGuideModal
+          open={sizeGuideOpen}
+          product={activeProduct}
+          selectedSize={selectedSize}
+          selectedColor={selectedColor}
+          onClose={() => setSizeGuideOpen(false)}
+          onSelectSize={(size) => setSelectedSize(size)}
+        />
+      )}
     </div>
   );
 }

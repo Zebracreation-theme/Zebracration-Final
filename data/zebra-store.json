@@ -1,0 +1,1815 @@
+{
+  "admins": [
+    {
+      "id": "adm-1798660399744",
+      "email": "creatixstudio9@gmail.com",
+      "full_name": "Store Administrator",
+      "password_hash": "scrypt:5e6c92ec75e773fee8157a62e5b88747:759297ad98ed9a23c3bd1f7d156b5e0edf9dacfa5272eb24a747c2d13d60fe7ada694e0246f01bc3141e70d0cf736ee51963a45c32c374226c9907282eebf785",
+      "is_active": true,
+      "created_at": "2026-12-30T19:53:19.864Z"
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat-skater-dresses",
+      "slug": "skater-dresses-zebra-creation",
+      "name": "Teacher Dresses",
+      "eyebrow": "Signature Silhouettes",
+      "description": "Expressive skater and midi dresses shaped around vintage-inspired classroom prints.",
+      "image_url": "/media/product_science_dress_1798357960404.jpg",
+      "image_alt": "Zebra Creation teacher skater dresses",
+      "seo_title": "Teacher Dresses | Subject-Inspired Prints | Zebra Creation USA",
+      "meta_description": "Shop expressive teacher skater and midi dresses inspired by Math, Science, English, Art, and History. Fast US shipping in USD.",
+      "status": "published",
+      "sort_order": 1,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-skirts",
+      "slug": "skirts",
+      "name": "Teacher Skirts",
+      "eyebrow": "Everyday Movement",
+      "description": "Flowing printed midi skirts made for pairing with your favorite knits and tees.",
+      "image_url": "/media/product_art_skirt_1798357974838.jpg",
+      "image_alt": "Printed midi skirts for teachers",
+      "seo_title": "Teacher Skirts | Printed Midi Skirts | Zebra Creation USA",
+      "meta_description": "Explore flowing printed teacher midi skirts crafted for comfortable classroom days across the United States.",
+      "status": "published",
+      "sort_order": 2,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-leggings",
+      "slug": "leggings",
+      "name": "Leggings",
+      "eyebrow": "Casual Edit",
+      "description": "Comfortable everyday pieces with a subtle subject-inspired point of view.",
+      "image_url": "/media/editorial_why_us_1798357959735.jpg",
+      "image_alt": "Printed casual leggings edit",
+      "seo_title": "Teacher Leggings | Casual Classroom Edit | Zebra Creation USA",
+      "meta_description": "Discover comfortable subject-inspired leggings designed for educators across the USA.",
+      "status": "published",
+      "sort_order": 3,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-sweatshirts",
+      "slug": "sweatshirts-zebra-creation",
+      "name": "Sweatshirts",
+      "eyebrow": "Relaxed Layers",
+      "description": "Soft studio layers inspired by favorite classroom themes and weekends.",
+      "image_url": "/media/editorial_school_day_1798357959373.jpg",
+      "image_alt": "Relaxed teacher sweatshirts",
+      "seo_title": "Teacher Sweatshirts | Relaxed Classroom Layers | Zebra Creation USA",
+      "meta_description": "Cozy subject-inspired sweatshirts for teachers and educators. Shipped across the United States.",
+      "status": "published",
+      "sort_order": 4,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-event-dress",
+      "slug": "event-dress",
+      "name": "The Occasion Edit",
+      "eyebrow": "Evening & Events",
+      "description": "Explore coordinated sets, palazzo styles and eveningwear from our premium collection.",
+      "image_url": "/media/product_occasion_palazzo_1798357961334.jpg",
+      "image_alt": "Zebra Creation Occasion Edit eveningwear",
+      "seo_title": "The Occasion Edit | Palazzo Sets & Eveningwear | Zebra Creation USA",
+      "meta_description": "Premium coordinated palazzo sets, chiffon blouses, and draped evening gowns shipped across the USA.",
+      "status": "published",
+      "sort_order": 5,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-best-selling",
+      "slug": "best-selling",
+      "name": "Teacher Favorites",
+      "eyebrow": "Most Loved",
+      "description": "Discover subject-inspired dresses and expressive pieces for your everyday classroom wardrobe.",
+      "image_url": "/media/product_math_dress_1798357960416.jpg",
+      "image_alt": "Best-selling Zebra Creation teacher favorites",
+      "seo_title": "Teacher Favorites | Best-Selling Dresses & Skirts | Zebra Creation USA",
+      "meta_description": "Browse Zebra Creation best-selling subject-inspired dresses and skirts loved by US educators.",
+      "status": "published",
+      "sort_order": 6,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-math",
+      "slug": "math-teacher-clothing",
+      "name": "Math Teacher",
+      "eyebrow": "Shop By Subject",
+      "description": "Explore designs inspired by numbers, patterns and problem-solving.",
+      "image_url": "/media/product_math_dress_1798357960416.jpg",
+      "image_alt": "Math teacher dresses and prints",
+      "seo_title": "Math Teacher Dresses & Clothing | Zebra Creation USA",
+      "meta_description": "Geometric and golden-ratio inspired dresses for math educators. US shipping in USD.",
+      "status": "published",
+      "sort_order": 7,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-science",
+      "slug": "science-teacher-clothing",
+      "name": "Science Teacher",
+      "eyebrow": "Shop By Subject",
+      "description": "Discover science-led prints and classroom themes.",
+      "image_url": "/media/product_science_dress_1798357960404.jpg",
+      "image_alt": "Science teacher dresses and botanical prints",
+      "seo_title": "Science Teacher Dresses & Clothing | Zebra Creation USA",
+      "meta_description": "Botanical, laboratory, and vintage field-guide dresses for science teachers across the USA.",
+      "status": "published",
+      "sort_order": 8,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-english",
+      "slug": "english-teacher-clothing",
+      "name": "English Teacher",
+      "eyebrow": "Shop By Subject",
+      "description": "Find styles inspired by books, language and literature.",
+      "image_url": "/media/product_english_dress_1798357974617.jpg",
+      "image_alt": "English teacher literary print dresses",
+      "seo_title": "English Teacher Dresses & Literary Prints | Zebra Creation USA",
+      "meta_description": "Book-inspired and literary archive dresses for English teachers. Fast US delivery.",
+      "status": "published",
+      "sort_order": 9,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-art",
+      "slug": "art-teacher-clothing",
+      "name": "Art Teacher",
+      "eyebrow": "Shop By Subject",
+      "description": "Explore creative motifs and expressive prints.",
+      "image_url": "/media/product_art_skirt_1798357974838.jpg",
+      "image_alt": "Art teacher painterly printed skirt",
+      "seo_title": "Art Teacher Clothing & Painterly Skirts | Zebra Creation USA",
+      "meta_description": "Expressive brushstroke skirts and creative apparel for art educators across the United States.",
+      "status": "published",
+      "sort_order": 10,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "cat-history",
+      "slug": "history-teacher-clothing",
+      "name": "History Teacher",
+      "eyebrow": "Shop By Subject",
+      "description": "Discover history-inspired classroom themes.",
+      "image_url": "/media/product_history_dress_1798357989170.jpg",
+      "image_alt": "History teacher atlas cartography dress",
+      "seo_title": "History Teacher Dresses & Cartography Prints | Zebra Creation USA",
+      "meta_description": "Antique compass and cartography shirt dresses crafted for history educators in the USA.",
+      "status": "published",
+      "sort_order": 11,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    }
+  ],
+  "products": [
+    {
+      "id": "zc-science-skater",
+      "slug": "botanical-science-skater-dress",
+      "title": "Botanical Science Skater Dress",
+      "sku": "ZC-SCI-001",
+      "category_id": "cat-science",
+      "collections": [
+        "all",
+        "best-selling",
+        "skater-dresses-zebra-creation",
+        "science-teacher-clothing"
+      ],
+      "subject": "Science",
+      "short_description": "Vintage botanical specimen skater dress in plum, dusty blush, and sage on ivory.",
+      "description": "A flattering A-line skater dress detailed with vintage botanical specimens and fine field-guide linework in deep plum, dusty blush, and sage on warm ivory.",
+      "regular_price": 82,
+      "sale_price": 68,
+      "badge": "Bestseller",
+      "fabric": "Soft breathable cotton-modal stretch jersey",
+      "fit_notes": "True to size with a gently cinched waist and knee-grazing flare skirt",
+      "colors": [
+        "Warm Ivory",
+        "Deep Plum"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL",
+        "2XL"
+      ],
+      "status": "published",
+      "seo_title": "Botanical Science Skater Dress | Zebra Creation USA",
+      "meta_description": "Shop the Botanical Science Skater Dress in sizes XS–2XL. Vintage botanical specimens on soft stretch jersey. Ships across the USA.",
+      "image_alt": "Botanical Science Skater Dress in plum and sage print on warm ivory",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-math-midi",
+      "slug": "geometric-harmony-midi-dress",
+      "title": "Geometric Harmony Midi Dress",
+      "sku": "ZC-MTH-002",
+      "category_id": "cat-math",
+      "collections": [
+        "all",
+        "best-selling",
+        "skater-dresses-zebra-creation",
+        "math-teacher-clothing"
+      ],
+      "subject": "Math",
+      "short_description": "Golden-ratio arc and drafting mark short-sleeve midi dress.",
+      "description": "Inspired by golden-ratio arcs, symmetry, and fine drafting marks. This short-sleeve midi drapes effortlessly from morning bell to faculty meeting.",
+      "regular_price": 72,
+      "sale_price": null,
+      "badge": "New Print",
+      "fabric": "Midweight wrinkle-resistant knit blend",
+      "fit_notes": "Relaxed midi length designed for easy all-day movement",
+      "colors": [
+        "Drafting Navy",
+        "Soft Lilac"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL",
+        "2XL"
+      ],
+      "status": "published",
+      "seo_title": "Geometric Harmony Midi Dress | Math Teacher Style | Zebra Creation",
+      "meta_description": "Wrinkle-resistant geometric midi dress inspired by golden-ratio arcs. Sizes XS–2XL with USD checkout and US shipping.",
+      "image_alt": "Geometric Harmony Midi Dress featuring golden-ratio arcs",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-english-skater",
+      "slug": "literary-archive-skater-dress",
+      "title": "Literary Archive Skater Dress",
+      "sku": "ZC-ENG-003",
+      "category_id": "cat-english",
+      "collections": [
+        "all",
+        "best-selling",
+        "skater-dresses-zebra-creation",
+        "english-teacher-clothing"
+      ],
+      "subject": "English",
+      "short_description": "Classic pleated skater dress with watercolor books and calligraphic notes.",
+      "description": "Watercolor stacked books, pressed botanicals, and delicate calligraphic notes come together on a classic pleated skater silhouette.",
+      "regular_price": 69,
+      "sale_price": null,
+      "badge": null,
+      "fabric": "Combed cotton poplin with soft lining",
+      "fit_notes": "Structured bodice with hidden side pockets",
+      "colors": [
+        "Archive Cream"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL",
+        "2XL"
+      ],
+      "status": "published",
+      "seo_title": "Literary Archive Skater Dress | English Teacher Dress | Zebra Creation",
+      "meta_description": "Classic pleated cotton poplin skater dress with stacked books print and hidden pockets. Ships exclusively within the USA.",
+      "image_alt": "Literary Archive Skater Dress with watercolor books print",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-art-skirt",
+      "slug": "painterly-studio-midi-skirt",
+      "title": "Painterly Studio Midi Skirt",
+      "sku": "ZC-ART-004",
+      "category_id": "cat-art",
+      "collections": [
+        "all",
+        "best-selling",
+        "skirts",
+        "art-teacher-clothing"
+      ],
+      "subject": "Art",
+      "short_description": "Fluid brushstroke high-waisted midi skirt in magenta, lilac, blush, and ochre.",
+      "description": "Expressive brushstrokes in deep magenta, lilac, blush, and warm ochre bring gallery energy to a swishy high-waisted midi skirt.",
+      "regular_price": 54,
+      "sale_price": null,
+      "badge": "Favorite",
+      "fabric": "Fluid satin-viscose weave with invisible zip",
+      "fit_notes": "High-rise comfort waistband; pairs with fitted knits or tees",
+      "colors": [
+        "Gallery Multi"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL",
+        "2XL"
+      ],
+      "status": "published",
+      "seo_title": "Painterly Studio Midi Skirt | Art Teacher Skirt | Zebra Creation",
+      "meta_description": "High-waisted fluid satin-viscose midi skirt in expressive magenta and lilac brushstrokes. Fast US shipping.",
+      "image_alt": "Painterly Studio Midi Skirt in magenta, lilac, and warm ochre brushstrokes",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-history-shirt",
+      "slug": "atlas-cartography-shirt-dress",
+      "title": "Atlas Cartography Shirt Dress",
+      "sku": "ZC-HIS-005",
+      "category_id": "cat-history",
+      "collections": [
+        "all",
+        "skater-dresses-zebra-creation",
+        "history-teacher-clothing"
+      ],
+      "subject": "History",
+      "short_description": "Belted midi shirt dress printed with antique compass roses and maps.",
+      "description": "Tailored midi shirt dress featuring antique compass roses, classical engravings, and sepia-plum map lines with a matching fabric belt.",
+      "regular_price": 76,
+      "sale_price": null,
+      "badge": null,
+      "fabric": "Crisp cotton-linen blend with matte buttons",
+      "fit_notes": "Classic collared bodice and softly pleated skirt",
+      "colors": [
+        "Sepia Plum"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL",
+        "2XL"
+      ],
+      "status": "published",
+      "seo_title": "Atlas Cartography Shirt Dress | History Teacher Dress | Zebra Creation",
+      "meta_description": "Tailored cotton-linen midi shirt dress with vintage map lines and compass roses. Ships across the United States.",
+      "image_alt": "Atlas Cartography Shirt Dress with antique compass roses",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-occ-plum-coord",
+      "slug": "magenta-chiffon-palazzo-set",
+      "title": "Magenta Chiffon Palazzo Co-ord Set",
+      "sku": "ZC-OCC-006",
+      "category_id": "cat-event-dress",
+      "collections": [
+        "all",
+        "event-dress"
+      ],
+      "subject": "Occasion Edit",
+      "short_description": "Two-piece evening chiffon blouse and wide-leg palazzo trousers in deep magenta.",
+      "description": "Two-piece evening co-ord pairing a softly draped asymmetric chiffon blouse with wide-leg high-waisted palazzo trousers in our signature deep magenta plum.",
+      "regular_price": 128,
+      "sale_price": null,
+      "badge": "Premium",
+      "fabric": "Lightweight lined shimmer chiffon",
+      "fit_notes": "Flowing tailored drape; ideal for galas, dinners, and celebrations",
+      "colors": [
+        "Magenta Plum"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "status": "published",
+      "seo_title": "Magenta Chiffon Palazzo Co-ord Set | Occasion Edit | Zebra Creation",
+      "meta_description": "Two-piece magenta plum evening palazzo co-ord set in lined shimmer chiffon. US shipping in USD.",
+      "image_alt": "Magenta Chiffon Palazzo Co-ord Set",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-occ-blush-set",
+      "slug": "blush-asymmetric-chiffon-ensemble",
+      "title": "Blush Asymmetric Chiffon Top & Palazzo",
+      "sku": "ZC-OCC-007",
+      "category_id": "cat-event-dress",
+      "collections": [
+        "all",
+        "event-dress"
+      ],
+      "subject": "Occasion Edit",
+      "short_description": "Blush pink asymmetric cape blouse paired with ivory wide-leg palazzo trousers.",
+      "description": "Airy blush pink asymmetric cape blouse paired with crisp tailored ivory wide-leg palazzo trousers for effortless evening polish.",
+      "regular_price": 118,
+      "sale_price": null,
+      "badge": null,
+      "fabric": "Sheer woven chiffon overlay with crepe trousers",
+      "fit_notes": "Relaxed cape sleeve silhouette with sleek tailored trouser rise",
+      "colors": [
+        "Blush & Ivory"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "status": "published",
+      "seo_title": "Blush Asymmetric Chiffon Top & Palazzo | Zebra Creation USA",
+      "meta_description": "Effortless blush pink asymmetric cape blouse and tailored ivory palazzo set. Shipped across the USA.",
+      "image_alt": "Blush Asymmetric Chiffon Top and ivory palazzo trousers",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-occ-lilac-tunic",
+      "slug": "dusty-lilac-pleated-evening-set",
+      "title": "Dusty Lilac Pleated Two-Piece Set",
+      "sku": "ZC-OCC-008",
+      "category_id": "cat-event-dress",
+      "collections": [
+        "all",
+        "event-dress"
+      ],
+      "subject": "Occasion Edit",
+      "short_description": "Sunray pleated tunic and matching wide-leg trousers in dusty lilac.",
+      "description": "Fine sunray pleats flow from neckline to asymmetric hem over matching wide-leg evening trousers in serene dusty lilac.",
+      "regular_price": 134,
+      "sale_price": null,
+      "badge": "Limited",
+      "fabric": "Accordion-pleated georgette chiffon with tie belt",
+      "fit_notes": "Adjustable belted waist with fluid full-length trouser",
+      "colors": [
+        "Dusty Lilac"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "status": "published",
+      "seo_title": "Dusty Lilac Pleated Two-Piece Set | Zebra Creation USA",
+      "meta_description": "Limited-edition accordion-pleated georgette evening set in dusty lilac. Available exclusively for US shipping.",
+      "image_alt": "Dusty Lilac Pleated Two-Piece Evening Set",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-occ-cream-satin",
+      "slug": "ivory-satin-wrap-champagne-palazzo",
+      "title": "Ivory Satin Wrap & Champagne Palazzo",
+      "sku": "ZC-OCC-009",
+      "category_id": "cat-event-dress",
+      "collections": [
+        "all",
+        "event-dress"
+      ],
+      "subject": "Occasion Edit",
+      "short_description": "Luminous ivory satin wrap blouse with warm champagne palazzo trousers.",
+      "description": "Luminous ivory satin wrap blouse paired with flowing warm champagne palazzo trousers for understated formal elegance.",
+      "regular_price": 124,
+      "sale_price": null,
+      "badge": null,
+      "fabric": "Liquid silk-feel satin blend",
+      "fit_notes": "True wrap bodice allowing customizable waist definition",
+      "colors": [
+        "Ivory & Champagne"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "status": "published",
+      "seo_title": "Ivory Satin Wrap & Champagne Palazzo | Zebra Creation USA",
+      "meta_description": "Formal ivory satin wrap blouse paired with warm champagne palazzo trousers. USD checkout & US delivery.",
+      "image_alt": "Ivory Satin Wrap Blouse and Champagne Palazzo Trousers",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "zc-occ-plum-capelet",
+      "slug": "berry-plum-capelet-evening-gown",
+      "title": "Berry Plum Draped Capelet Dress",
+      "sku": "ZC-OCC-010",
+      "category_id": "cat-event-dress",
+      "collections": [
+        "all",
+        "event-dress"
+      ],
+      "subject": "Occasion Edit",
+      "short_description": "Floor-grazing chiffon evening gown with fluttering capelet overlay in berry plum.",
+      "description": "Graceful floor-grazing chiffon gown finished with a softly fluttering capelet overlay in rich berry plum.",
+      "regular_price": 146,
+      "sale_price": null,
+      "badge": "Signature",
+      "fabric": "Soft triple-layer matte chiffon",
+      "fit_notes": "Flattering empire-drape silhouette with concealed back zipper",
+      "colors": [
+        "Berry Plum"
+      ],
+      "sizes": [
+        "XS",
+        "S",
+        "M",
+        "L",
+        "XL"
+      ],
+      "status": "published",
+      "seo_title": "Berry Plum Draped Capelet Dress | Zebra Creation USA",
+      "meta_description": "Signature floor-grazing berry plum evening gown with triple-layer matte chiffon capelet. Ships across the USA.",
+      "image_alt": "Berry Plum Draped Capelet Evening Gown",
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    }
+  ],
+  "product_images": [
+    {
+      "id": "img-zc-science-skater-1",
+      "product_id": "zc-science-skater",
+      "url": "/media/product_science_dress_1798357960404.jpg",
+      "alt_text": "Botanical Science Skater Dress in plum and sage print on warm ivory",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-math-midi-1",
+      "product_id": "zc-math-midi",
+      "url": "/media/product_math_dress_1798357960416.jpg",
+      "alt_text": "Geometric Harmony Midi Dress featuring golden-ratio arcs",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-english-skater-1",
+      "product_id": "zc-english-skater",
+      "url": "/media/product_english_dress_1798357974617.jpg",
+      "alt_text": "Literary Archive Skater Dress with watercolor books print",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-art-skirt-1",
+      "product_id": "zc-art-skirt",
+      "url": "/media/product_art_skirt_1798357974838.jpg",
+      "alt_text": "Painterly Studio Midi Skirt in magenta, lilac, and warm ochre brushstrokes",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-history-shirt-1",
+      "product_id": "zc-history-shirt",
+      "url": "/media/product_history_dress_1798357989170.jpg",
+      "alt_text": "Atlas Cartography Shirt Dress with antique compass roses",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-occ-plum-coord-1",
+      "product_id": "zc-occ-plum-coord",
+      "url": "/media/product_occasion_palazzo_1798357961334.jpg",
+      "alt_text": "Magenta Chiffon Palazzo Co-ord Set",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-occ-blush-set-1",
+      "product_id": "zc-occ-blush-set",
+      "url": "/media/product_occasion_blush_1798357974439.jpg",
+      "alt_text": "Blush Asymmetric Chiffon Top and ivory palazzo trousers",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-occ-lilac-tunic-1",
+      "product_id": "zc-occ-lilac-tunic",
+      "url": "/media/product_occasion_lilac_1798357974356.jpg",
+      "alt_text": "Dusty Lilac Pleated Two-Piece Evening Set",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-occ-cream-satin-1",
+      "product_id": "zc-occ-cream-satin",
+      "url": "/media/product_occasion_cream_1798357990132.jpg",
+      "alt_text": "Ivory Satin Wrap Blouse and Champagne Palazzo Trousers",
+      "is_primary": true,
+      "sort_order": 0
+    },
+    {
+      "id": "img-zc-occ-plum-capelet-1",
+      "product_id": "zc-occ-plum-capelet",
+      "url": "/media/product_occasion_plum_1798358010587.jpg",
+      "alt_text": "Berry Plum Draped Capelet Evening Gown",
+      "is_primary": true,
+      "sort_order": 0
+    }
+  ],
+  "product_variants": [
+    {
+      "id": "zc-science-skater-war-xs",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-XS",
+      "size": "XS",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-war-s",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-S",
+      "size": "S",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-war-m",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-M",
+      "size": "M",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-war-l",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-L",
+      "size": "L",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-war-xl",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-XL",
+      "size": "XL",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-war-2xl",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-WAR-2XL",
+      "size": "2XL",
+      "color": "Warm Ivory",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-xs",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-XS",
+      "size": "XS",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-s",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-S",
+      "size": "S",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-m",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-M",
+      "size": "M",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-l",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-L",
+      "size": "L",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-xl",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-XL",
+      "size": "XL",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-science-skater-dee-2xl",
+      "product_id": "zc-science-skater",
+      "sku": "ZC-SCI-001-DEE-2XL",
+      "size": "2XL",
+      "color": "Deep Plum",
+      "regular_price": 82,
+      "sale_price": 68,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-xs",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-XS",
+      "size": "XS",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-s",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-S",
+      "size": "S",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-m",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-M",
+      "size": "M",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-l",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-L",
+      "size": "L",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-xl",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-XL",
+      "size": "XL",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-dra-2xl",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-DRA-2XL",
+      "size": "2XL",
+      "color": "Drafting Navy",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-xs",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-XS",
+      "size": "XS",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-s",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-S",
+      "size": "S",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-m",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-M",
+      "size": "M",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-l",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-L",
+      "size": "L",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-xl",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-XL",
+      "size": "XL",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-math-midi-sof-2xl",
+      "product_id": "zc-math-midi",
+      "sku": "ZC-MTH-002-SOF-2XL",
+      "size": "2XL",
+      "color": "Soft Lilac",
+      "regular_price": 72,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-xs",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-XS",
+      "size": "XS",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-s",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-S",
+      "size": "S",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-m",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-M",
+      "size": "M",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-l",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-L",
+      "size": "L",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-xl",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-XL",
+      "size": "XL",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-english-skater-arc-2xl",
+      "product_id": "zc-english-skater",
+      "sku": "ZC-ENG-003-ARC-2XL",
+      "size": "2XL",
+      "color": "Archive Cream",
+      "regular_price": 69,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-xs",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-XS",
+      "size": "XS",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-s",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-S",
+      "size": "S",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-m",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-M",
+      "size": "M",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-l",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-L",
+      "size": "L",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-xl",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-XL",
+      "size": "XL",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-art-skirt-gal-2xl",
+      "product_id": "zc-art-skirt",
+      "sku": "ZC-ART-004-GAL-2XL",
+      "size": "2XL",
+      "color": "Gallery Multi",
+      "regular_price": 54,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-xs",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-XS",
+      "size": "XS",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-s",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-S",
+      "size": "S",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-m",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-M",
+      "size": "M",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-l",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-L",
+      "size": "L",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-xl",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-XL",
+      "size": "XL",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-history-shirt-sep-2xl",
+      "product_id": "zc-history-shirt",
+      "sku": "ZC-HIS-005-SEP-2XL",
+      "size": "2XL",
+      "color": "Sepia Plum",
+      "regular_price": 76,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-coord-mag-xs",
+      "product_id": "zc-occ-plum-coord",
+      "sku": "ZC-OCC-006-MAG-XS",
+      "size": "XS",
+      "color": "Magenta Plum",
+      "regular_price": 128,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-coord-mag-s",
+      "product_id": "zc-occ-plum-coord",
+      "sku": "ZC-OCC-006-MAG-S",
+      "size": "S",
+      "color": "Magenta Plum",
+      "regular_price": 128,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-coord-mag-m",
+      "product_id": "zc-occ-plum-coord",
+      "sku": "ZC-OCC-006-MAG-M",
+      "size": "M",
+      "color": "Magenta Plum",
+      "regular_price": 128,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-coord-mag-l",
+      "product_id": "zc-occ-plum-coord",
+      "sku": "ZC-OCC-006-MAG-L",
+      "size": "L",
+      "color": "Magenta Plum",
+      "regular_price": 128,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-coord-mag-xl",
+      "product_id": "zc-occ-plum-coord",
+      "sku": "ZC-OCC-006-MAG-XL",
+      "size": "XL",
+      "color": "Magenta Plum",
+      "regular_price": 128,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-blush-set-blu-xs",
+      "product_id": "zc-occ-blush-set",
+      "sku": "ZC-OCC-007-BLU-XS",
+      "size": "XS",
+      "color": "Blush & Ivory",
+      "regular_price": 118,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-blush-set-blu-s",
+      "product_id": "zc-occ-blush-set",
+      "sku": "ZC-OCC-007-BLU-S",
+      "size": "S",
+      "color": "Blush & Ivory",
+      "regular_price": 118,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-blush-set-blu-m",
+      "product_id": "zc-occ-blush-set",
+      "sku": "ZC-OCC-007-BLU-M",
+      "size": "M",
+      "color": "Blush & Ivory",
+      "regular_price": 118,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-blush-set-blu-l",
+      "product_id": "zc-occ-blush-set",
+      "sku": "ZC-OCC-007-BLU-L",
+      "size": "L",
+      "color": "Blush & Ivory",
+      "regular_price": 118,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-blush-set-blu-xl",
+      "product_id": "zc-occ-blush-set",
+      "sku": "ZC-OCC-007-BLU-XL",
+      "size": "XL",
+      "color": "Blush & Ivory",
+      "regular_price": 118,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-lilac-tunic-dus-xs",
+      "product_id": "zc-occ-lilac-tunic",
+      "sku": "ZC-OCC-008-DUS-XS",
+      "size": "XS",
+      "color": "Dusty Lilac",
+      "regular_price": 134,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-lilac-tunic-dus-s",
+      "product_id": "zc-occ-lilac-tunic",
+      "sku": "ZC-OCC-008-DUS-S",
+      "size": "S",
+      "color": "Dusty Lilac",
+      "regular_price": 134,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-lilac-tunic-dus-m",
+      "product_id": "zc-occ-lilac-tunic",
+      "sku": "ZC-OCC-008-DUS-M",
+      "size": "M",
+      "color": "Dusty Lilac",
+      "regular_price": 134,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-lilac-tunic-dus-l",
+      "product_id": "zc-occ-lilac-tunic",
+      "sku": "ZC-OCC-008-DUS-L",
+      "size": "L",
+      "color": "Dusty Lilac",
+      "regular_price": 134,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-lilac-tunic-dus-xl",
+      "product_id": "zc-occ-lilac-tunic",
+      "sku": "ZC-OCC-008-DUS-XL",
+      "size": "XL",
+      "color": "Dusty Lilac",
+      "regular_price": 134,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-cream-satin-ivo-xs",
+      "product_id": "zc-occ-cream-satin",
+      "sku": "ZC-OCC-009-IVO-XS",
+      "size": "XS",
+      "color": "Ivory & Champagne",
+      "regular_price": 124,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-cream-satin-ivo-s",
+      "product_id": "zc-occ-cream-satin",
+      "sku": "ZC-OCC-009-IVO-S",
+      "size": "S",
+      "color": "Ivory & Champagne",
+      "regular_price": 124,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-cream-satin-ivo-m",
+      "product_id": "zc-occ-cream-satin",
+      "sku": "ZC-OCC-009-IVO-M",
+      "size": "M",
+      "color": "Ivory & Champagne",
+      "regular_price": 124,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-cream-satin-ivo-l",
+      "product_id": "zc-occ-cream-satin",
+      "sku": "ZC-OCC-009-IVO-L",
+      "size": "L",
+      "color": "Ivory & Champagne",
+      "regular_price": 124,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-cream-satin-ivo-xl",
+      "product_id": "zc-occ-cream-satin",
+      "sku": "ZC-OCC-009-IVO-XL",
+      "size": "XL",
+      "color": "Ivory & Champagne",
+      "regular_price": 124,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-capelet-ber-xs",
+      "product_id": "zc-occ-plum-capelet",
+      "sku": "ZC-OCC-010-BER-XS",
+      "size": "XS",
+      "color": "Berry Plum",
+      "regular_price": 146,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-capelet-ber-s",
+      "product_id": "zc-occ-plum-capelet",
+      "sku": "ZC-OCC-010-BER-S",
+      "size": "S",
+      "color": "Berry Plum",
+      "regular_price": 146,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-capelet-ber-m",
+      "product_id": "zc-occ-plum-capelet",
+      "sku": "ZC-OCC-010-BER-M",
+      "size": "M",
+      "color": "Berry Plum",
+      "regular_price": 146,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-capelet-ber-l",
+      "product_id": "zc-occ-plum-capelet",
+      "sku": "ZC-OCC-010-BER-L",
+      "size": "L",
+      "color": "Berry Plum",
+      "regular_price": 146,
+      "sale_price": null,
+      "is_active": true
+    },
+    {
+      "id": "zc-occ-plum-capelet-ber-xl",
+      "product_id": "zc-occ-plum-capelet",
+      "sku": "ZC-OCC-010-BER-XL",
+      "size": "XL",
+      "color": "Berry Plum",
+      "regular_price": 146,
+      "sale_price": null,
+      "is_active": true
+    }
+  ],
+  "inventory": [
+    {
+      "id": "inv-zc-science-skater-war-xs",
+      "variant_id": "zc-science-skater-war-xs",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-war-s",
+      "variant_id": "zc-science-skater-war-s",
+      "quantity_available": 9,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-war-m",
+      "variant_id": "zc-science-skater-war-m",
+      "quantity_available": 12,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-war-l",
+      "variant_id": "zc-science-skater-war-l",
+      "quantity_available": 8,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-war-xl",
+      "variant_id": "zc-science-skater-war-xl",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-war-2xl",
+      "variant_id": "zc-science-skater-war-2xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-xs",
+      "variant_id": "zc-science-skater-dee-xs",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-s",
+      "variant_id": "zc-science-skater-dee-s",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-m",
+      "variant_id": "zc-science-skater-dee-m",
+      "quantity_available": 10,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-l",
+      "variant_id": "zc-science-skater-dee-l",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-xl",
+      "variant_id": "zc-science-skater-dee-xl",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-science-skater-dee-2xl",
+      "variant_id": "zc-science-skater-dee-2xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-xs",
+      "variant_id": "zc-math-midi-dra-xs",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-s",
+      "variant_id": "zc-math-midi-dra-s",
+      "quantity_available": 11,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-m",
+      "variant_id": "zc-math-midi-dra-m",
+      "quantity_available": 14,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-l",
+      "variant_id": "zc-math-midi-dra-l",
+      "quantity_available": 9,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-xl",
+      "variant_id": "zc-math-midi-dra-xl",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-dra-2xl",
+      "variant_id": "zc-math-midi-dra-2xl",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-xs",
+      "variant_id": "zc-math-midi-sof-xs",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-s",
+      "variant_id": "zc-math-midi-sof-s",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-m",
+      "variant_id": "zc-math-midi-sof-m",
+      "quantity_available": 8,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-l",
+      "variant_id": "zc-math-midi-sof-l",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-xl",
+      "variant_id": "zc-math-midi-sof-xl",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-math-midi-sof-2xl",
+      "variant_id": "zc-math-midi-sof-2xl",
+      "quantity_available": 1,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-xs",
+      "variant_id": "zc-english-skater-arc-xs",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-s",
+      "variant_id": "zc-english-skater-arc-s",
+      "quantity_available": 10,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-m",
+      "variant_id": "zc-english-skater-arc-m",
+      "quantity_available": 15,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-l",
+      "variant_id": "zc-english-skater-arc-l",
+      "quantity_available": 11,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-xl",
+      "variant_id": "zc-english-skater-arc-xl",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-english-skater-arc-2xl",
+      "variant_id": "zc-english-skater-arc-2xl",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-xs",
+      "variant_id": "zc-art-skirt-gal-xs",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-s",
+      "variant_id": "zc-art-skirt-gal-s",
+      "quantity_available": 8,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-m",
+      "variant_id": "zc-art-skirt-gal-m",
+      "quantity_available": 12,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-l",
+      "variant_id": "zc-art-skirt-gal-l",
+      "quantity_available": 9,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-xl",
+      "variant_id": "zc-art-skirt-gal-xl",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-art-skirt-gal-2xl",
+      "variant_id": "zc-art-skirt-gal-2xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-xs",
+      "variant_id": "zc-history-shirt-sep-xs",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-s",
+      "variant_id": "zc-history-shirt-sep-s",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-m",
+      "variant_id": "zc-history-shirt-sep-m",
+      "quantity_available": 10,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-l",
+      "variant_id": "zc-history-shirt-sep-l",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-xl",
+      "variant_id": "zc-history-shirt-sep-xl",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-history-shirt-sep-2xl",
+      "variant_id": "zc-history-shirt-sep-2xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-coord-mag-xs",
+      "variant_id": "zc-occ-plum-coord-mag-xs",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-coord-mag-s",
+      "variant_id": "zc-occ-plum-coord-mag-s",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-coord-mag-m",
+      "variant_id": "zc-occ-plum-coord-mag-m",
+      "quantity_available": 9,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-coord-mag-l",
+      "variant_id": "zc-occ-plum-coord-mag-l",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-coord-mag-xl",
+      "variant_id": "zc-occ-plum-coord-mag-xl",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-blush-set-blu-xs",
+      "variant_id": "zc-occ-blush-set-blu-xs",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-blush-set-blu-s",
+      "variant_id": "zc-occ-blush-set-blu-s",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-blush-set-blu-m",
+      "variant_id": "zc-occ-blush-set-blu-m",
+      "quantity_available": 8,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-blush-set-blu-l",
+      "variant_id": "zc-occ-blush-set-blu-l",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-blush-set-blu-xl",
+      "variant_id": "zc-occ-blush-set-blu-xl",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-lilac-tunic-dus-xs",
+      "variant_id": "zc-occ-lilac-tunic-dus-xs",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-lilac-tunic-dus-s",
+      "variant_id": "zc-occ-lilac-tunic-dus-s",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-lilac-tunic-dus-m",
+      "variant_id": "zc-occ-lilac-tunic-dus-m",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-lilac-tunic-dus-l",
+      "variant_id": "zc-occ-lilac-tunic-dus-l",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-lilac-tunic-dus-xl",
+      "variant_id": "zc-occ-lilac-tunic-dus-xl",
+      "quantity_available": 1,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-cream-satin-ivo-xs",
+      "variant_id": "zc-occ-cream-satin-ivo-xs",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-cream-satin-ivo-s",
+      "variant_id": "zc-occ-cream-satin-ivo-s",
+      "quantity_available": 6,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-cream-satin-ivo-m",
+      "variant_id": "zc-occ-cream-satin-ivo-m",
+      "quantity_available": 7,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-cream-satin-ivo-l",
+      "variant_id": "zc-occ-cream-satin-ivo-l",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-cream-satin-ivo-xl",
+      "variant_id": "zc-occ-cream-satin-ivo-xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-capelet-ber-xs",
+      "variant_id": "zc-occ-plum-capelet-ber-xs",
+      "quantity_available": 3,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-capelet-ber-s",
+      "variant_id": "zc-occ-plum-capelet-ber-s",
+      "quantity_available": 5,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-capelet-ber-m",
+      "variant_id": "zc-occ-plum-capelet-ber-m",
+      "quantity_available": 8,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-capelet-ber-l",
+      "variant_id": "zc-occ-plum-capelet-ber-l",
+      "quantity_available": 4,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    },
+    {
+      "id": "inv-zc-occ-plum-capelet-ber-xl",
+      "variant_id": "zc-occ-plum-capelet-ber-xl",
+      "quantity_available": 2,
+      "low_stock_threshold": 5,
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    }
+  ],
+  "discount_rules": [
+    {
+      "id": "disc-occasion-10",
+      "name": "Occasion Edit Welcome Event",
+      "scope": "category",
+      "target_id": "cat-event-dress",
+      "discount_type": "percentage",
+      "value": 10,
+      "starts_at": null,
+      "expires_at": null,
+      "is_enabled": false,
+      "combinable": false,
+      "created_at": "2026-12-30T19:39:36.826Z",
+      "updated_at": "2026-12-30T19:39:36.826Z"
+    }
+  ],
+  "customers": [],
+  "orders": [],
+  "order_items": [],
+  "payment_transactions": [],
+  "store_settings": {
+    "id": "default",
+    "store_name": "Zebra Creation",
+    "currency": "USD",
+    "country_only": "US",
+    "flat_shipping_rate": 8.95,
+    "free_shipping_threshold": 100,
+    "default_tax_rate": 0.06,
+    "state_tax_rates": {
+      "CA": 0.0725,
+      "NY": 0.04,
+      "TX": 0.0625,
+      "FL": 0.06,
+      "WA": 0.065,
+      "IL": 0.0625
+    },
+    "low_stock_threshold": 5,
+    "enforce_us_geo_restriction": false,
+    "support_email": "support@zebracreation.us",
+    "updated_at": "2026-12-30T19:39:36.826Z"
+  },
+  "newsletter_subscribers": [],
+  "contact_messages": []
+}

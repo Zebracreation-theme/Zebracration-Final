@@ -153,18 +153,40 @@ async function startServer() {
       return;
     }
 
-    // 2. If Supabase is configured, verify Supabase Auth JWT and check admins table
+    // 2. If Supabase is configured, verify Supabase Auth JWT and check admins allowlist
     if (isSupabaseConfigured()) {
       try {
         const sb = getSupabaseAdmin()!;
         const { data, error } = await sb.auth.getUser(token);
-        if (!error && data.user?.email) {
-          const { data: adminRow } = await sb
+        if (!error && data.user?.id) {
+          const email = data.user.email?.toLowerCase() ?? '';
+          const emailVerified = Boolean(data.user.email_confirmed_at);
+          const { data: adminByUid, error: uidErr } = await sb
             .from('admins')
             .select('id, email, full_name, is_active')
-            .eq('email', data.user.email.toLowerCase())
+            .eq('user_id', data.user.id)
             .eq('is_active', true)
             .maybeSingle();
+          if (uidErr) {
+            console.error('Admin allowlist lookup error (user_id):', uidErr.message);
+            res.status(500).json({ error: 'Unable to verify administrator access.' });
+            return;
+          }
+          let adminRow = adminByUid;
+          if (!adminRow && email && emailVerified) {
+            const { data: adminByEmail, error: emailErr } = await sb
+              .from('admins')
+              .select('id, email, full_name, is_active')
+              .eq('email', email)
+              .eq('is_active', true)
+              .maybeSingle();
+            if (emailErr) {
+              console.error('Admin allowlist lookup error (email):', emailErr.message);
+              res.status(500).json({ error: 'Unable to verify administrator access.' });
+              return;
+            }
+            adminRow = adminByEmail;
+          }
           if (adminRow) {
             req.admin = {
               sub: data.user.id,
@@ -177,8 +199,10 @@ async function startServer() {
             return;
           }
         }
-      } catch {
-        // fall through to 401
+      } catch (err) {
+        console.error('Supabase admin verification error:', err);
+        res.status(500).json({ error: 'Unable to verify administrator session.' });
+        return;
       }
     }
 
@@ -236,10 +260,15 @@ async function startServer() {
   app.get('/api/storefront/catalog', async (_req, res) => {
     try {
       const state = await readStore();
-      const publishedProducts = state.products.filter((p) => p.status === 'published');
       const publishedCategories = state.categories
         .filter((c) => c.status === 'published')
         .sort((a, b) => a.sort_order - b.sort_order);
+      const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
+      const publishedProducts = state.products.filter(
+        (p) =>
+          p.status === 'published' &&
+          (!p.category_id || publishedCategoryIds.has(p.category_id)),
+      );
 
       const products = publishedProducts.map((p) =>
         hydrateProduct(
@@ -275,8 +304,14 @@ async function startServer() {
   app.get('/api/storefront/products/:slug', async (req, res) => {
     try {
       const state = await readStore();
+      const publishedCategoryIds = new Set(
+        state.categories.filter((c) => c.status === 'published').map((c) => c.id),
+      );
       const prod = state.products.find(
-        (p) => p.slug === req.params.slug && p.status === 'published',
+        (p) =>
+          p.slug === req.params.slug &&
+          p.status === 'published' &&
+          (!p.category_id || publishedCategoryIds.has(p.category_id)),
       );
       if (!prod) {
         res.status(404).json({ error: 'Product not found.' });
@@ -292,7 +327,8 @@ async function startServer() {
           state.categories,
         ),
       });
-    } catch {
+    } catch (err) {
+      console.error('Product read error:', err);
       res.status(500).json({ error: 'Unable to load product.' });
     }
   });
@@ -416,97 +452,123 @@ async function startServer() {
       return;
     }
 
-    // Enforce server-side geo block on checkout when enabled
-    const state = await readStore();
-    const detectedCountry = detectVisitorCountry(req.headers);
-    if (
-      (state.store_settings.enforce_us_geo_restriction || process.env.ENFORCE_US_GEO_RESTRICTION === 'true') &&
-      detectedCountry &&
-      detectedCountry !== 'US'
-    ) {
-      res.status(403).json({ error: 'Checkout is only available to customers in the United States.' });
+    // Pre-check payment provider configuration BEFORE creating any pending order in the DB
+    if (paymentMethod === 'paypal' && !isPayPalConfigured()) {
+      res.status(503).json({
+        error:
+          'PayPal credentials are not yet configured. Add PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET in environment secrets to enable PayPal checkout.',
+        providerConfigured: false,
+      });
       return;
     }
-
-    const { quote, error: quoteErr } = buildServerQuote(
-      state,
-      items,
-      stateCode,
-      getPaymentProviderConfig(),
-    );
-    if (quoteErr || !quote) {
-      res.status(409).json({ error: quoteErr || 'Inventory check failed.' });
+    if (paymentMethod === 'stripe' && !isStripeConfigured()) {
+      res.status(503).json({
+        error:
+          'Stripe credentials are not yet configured. Add STRIPE_SECRET_KEY in environment secrets to enable Stripe card checkout.',
+        providerConfigured: false,
+      });
       return;
     }
-
-    let customerUserId: string | null = null;
-    const authHeader = req.headers.authorization;
-    if (isSupabaseConfigured() && authHeader?.startsWith('Bearer ')) {
-      try {
-        const sb = getSupabaseAdmin()!;
-        const { data } = await sb.auth.getUser(authHeader.slice(7).trim());
-        if (data.user?.id) customerUserId = data.user.id;
-      } catch {
-        // guest checkout continues normally
-      }
+    if (paymentMethod === 'payoneer' && !isPayoneerConfigured()) {
+      res.status(503).json({
+        error:
+          'Payoneer Checkout credentials are not yet configured. Add PAYONEER_API_USERNAME, PAYONEER_API_TOKEN, and PAYONEER_PROGRAM_ID in environment secrets to enable Payoneer checkout.',
+        providerConfigured: false,
+      });
+      return;
     }
-
-    const now = new Date().toISOString();
-    const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}${String(
-      Math.floor(100000 + Math.random() * 900000),
-    )}`;
-
-    const dbOrder: DbOrder = {
-      id: orderId,
-      order_number: orderNumber,
-      customer_id: `cust-${customer.email.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}`,
-      user_id: customerUserId,
-      customer_name: customer.fullName,
-      customer_email: customer.email.toLowerCase(),
-      customer_phone: customer.phone,
-      shipping_address: customer.address,
-      shipping_city: customer.city,
-      shipping_state: stateCode,
-      shipping_zip: customer.zip,
-      shipping_country: 'US',
-      subtotal: quote.subtotal,
-      discount_total: quote.discountTotal,
-      shipping_amount: quote.shippingAmount,
-      tax_amount: quote.taxAmount,
-      total_amount: quote.totalAmount,
-      currency: 'USD',
-      payment_method: paymentMethod,
-      payment_status: 'pending',
-      order_status: 'Pending',
-      payment_reference_id: null,
-      tracking_number: null,
-      notes,
-      created_at: now,
-      updated_at: now,
-    };
-
-    const dbItems: DbOrderItem[] = quote.lines.map((line, idx) => ({
-      id: `oi-${orderId}-${idx}`,
-      order_id: orderId,
-      product_id: line.productId,
-      variant_id: line.variantId,
-      product_title: line.title,
-      product_image: line.image,
-      sku: line.sku,
-      size: line.size,
-      color: line.color,
-      quantity: line.quantity,
-      unit_price: line.unitPrice,
-      discount_amount: line.lineDiscount,
-      line_total: line.lineTotal,
-    }));
 
     try {
-      await createOrderRecord({
+      // Enforce server-side geo block on checkout when enabled
+      const state = await readStore();
+      const detectedCountry = detectVisitorCountry(req.headers);
+      if (
+        (state.store_settings.enforce_us_geo_restriction || process.env.ENFORCE_US_GEO_RESTRICTION === 'true') &&
+        detectedCountry &&
+        detectedCountry !== 'US'
+      ) {
+        res.status(403).json({ error: 'Checkout is only available to customers in the United States.' });
+        return;
+      }
+
+      const { quote, error: quoteErr } = buildServerQuote(
+        state,
+        items,
+        stateCode,
+        getPaymentProviderConfig(),
+      );
+      if (quoteErr || !quote) {
+        res.status(409).json({ error: quoteErr || 'Inventory check failed.' });
+        return;
+      }
+
+      let customerUserId: string | null = null;
+      const authHeader = req.headers.authorization;
+      if (isSupabaseConfigured() && authHeader?.startsWith('Bearer ')) {
+        try {
+          const sb = getSupabaseAdmin()!;
+          const { data } = await sb.auth.getUser(authHeader.slice(7).trim());
+          if (data.user?.id) customerUserId = data.user.id;
+        } catch {
+          // guest checkout continues normally
+        }
+      }
+
+      const now = new Date().toISOString();
+      const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}${String(
+        Math.floor(100000 + Math.random() * 900000),
+      )}`;
+
+      const dbOrder: DbOrder = {
+        id: orderId,
+        order_number: orderNumber,
+        customer_id: `cust-${customer.email.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}`,
+        user_id: customerUserId,
+        customer_name: customer.fullName,
+        customer_email: customer.email.toLowerCase(),
+        customer_phone: customer.phone,
+        shipping_address: customer.address,
+        shipping_city: customer.city,
+        shipping_state: stateCode,
+        shipping_zip: customer.zip,
+        shipping_country: 'US',
+        subtotal: quote.subtotal,
+        discount_total: quote.discountTotal,
+        shipping_amount: quote.shippingAmount,
+        tax_amount: quote.taxAmount,
+        total_amount: quote.totalAmount,
+        currency: 'USD',
+        payment_method: paymentMethod,
+        payment_status: 'pending',
+        order_status: 'Pending',
+        payment_reference_id: null,
+        tracking_number: null,
+        notes,
+        created_at: now,
+        updated_at: now,
+      };
+
+      const dbItems: DbOrderItem[] = quote.lines.map((line, idx) => ({
+        id: `oi-${orderId}-${idx}`,
+        order_id: orderId,
+        product_id: line.productId,
+        variant_id: line.variantId,
+        product_title: line.title,
+        product_image: line.image,
+        sku: line.sku,
+        size: line.size,
+        color: line.color,
+        quantity: line.quantity,
+        unit_price: line.unitPrice,
+        discount_amount: line.lineDiscount,
+        line_total: line.lineTotal,
+      }));
+
+      const savedOrder = await createOrderRecord({
         customer: {
           id: dbOrder.customer_id!,
-          user_id: null,
+          user_id: customerUserId,
           full_name: customer.fullName,
           email: customer.email.toLowerCase(),
           phone: customer.phone,
@@ -518,85 +580,54 @@ async function startServer() {
       });
 
       const origin = resolveAppOrigin(req);
-      const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(orderNumber)}`;
+      const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(savedOrder.order_number)}`;
       const cancelUrl = `${origin}/checkout?cancelled=1`;
 
       if (paymentMethod === 'paypal') {
-        if (isPayPalConfigured()) {
-          const pp = await createPayPalOrder(dbOrder, confirmationUrl, cancelUrl);
-          await updateOrderRecord(dbOrder.id, { payment_reference_id: pp.paypalOrderId });
-          res.status(201).json({
-            orderId: dbOrder.id,
-            orderNumber: dbOrder.order_number,
-            totalAmount: dbOrder.total_amount,
-            paymentMethod: 'paypal',
-            providerConfigured: true,
-            paypalOrderId: pp.paypalOrderId,
-            redirectUrl: pp.approvalUrl,
-            mode: getPayPalMode(),
-          });
-          return;
-        }
-        res.status(503).json({
-          error:
-            'PayPal live/sandbox credentials are not yet configured. Add PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET in environment secrets to enable PayPal checkout.',
-          orderId: dbOrder.id,
-          orderNumber: dbOrder.order_number,
-          providerConfigured: false,
+        const pp = await createPayPalOrder(savedOrder, confirmationUrl, cancelUrl);
+        await updateOrderRecord(savedOrder.id, { payment_reference_id: pp.paypalOrderId });
+        res.status(201).json({
+          orderId: savedOrder.id,
+          orderNumber: savedOrder.order_number,
+          totalAmount: savedOrder.total_amount,
+          paymentMethod: 'paypal',
+          providerConfigured: true,
+          paypalOrderId: pp.paypalOrderId,
+          redirectUrl: pp.approvalUrl,
+          mode: getPayPalMode(),
         });
         return;
       }
 
       if (paymentMethod === 'stripe') {
-        if (isStripeConfigured()) {
-          const session = await createStripeCheckoutSession(dbOrder, confirmationUrl, cancelUrl);
-          await updateOrderRecord(dbOrder.id, { payment_reference_id: session.sessionId });
-          res.status(201).json({
-            orderId: dbOrder.id,
-            orderNumber: dbOrder.order_number,
-            totalAmount: dbOrder.total_amount,
-            paymentMethod: 'stripe',
-            providerConfigured: true,
-            sessionId: session.sessionId,
-            redirectUrl: session.url,
-          });
-          return;
-        }
-        res.status(503).json({
-          error:
-            'Stripe credentials are not yet configured. Add STRIPE_SECRET_KEY in environment secrets to enable Stripe card checkout.',
-          orderId: dbOrder.id,
-          orderNumber: dbOrder.order_number,
-          providerConfigured: false,
-        });
-        return;
-      }
-
-      if (isPayoneerConfigured()) {
-        const pn = await createPayoneerCheckoutSession(
-          dbOrder,
-          confirmationUrl,
-          cancelUrl,
-          `${origin}/api/webhooks/payoneer`,
-        );
-        await updateOrderRecord(dbOrder.id, { payment_reference_id: pn.longId });
+        const session = await createStripeCheckoutSession(savedOrder, confirmationUrl, cancelUrl);
+        await updateOrderRecord(savedOrder.id, { payment_reference_id: session.sessionId });
         res.status(201).json({
-          orderId: dbOrder.id,
-          orderNumber: dbOrder.order_number,
-          totalAmount: dbOrder.total_amount,
-          paymentMethod: 'payoneer',
+          orderId: savedOrder.id,
+          orderNumber: savedOrder.order_number,
+          totalAmount: savedOrder.total_amount,
+          paymentMethod: 'stripe',
           providerConfigured: true,
-          redirectUrl: pn.redirectUrl,
+          sessionId: session.sessionId,
+          redirectUrl: session.url,
         });
         return;
       }
 
-      res.status(503).json({
-        error:
-          'Payoneer Checkout credentials are not yet configured. Add PAYONEER_API_USERNAME, PAYONEER_API_TOKEN, and PAYONEER_PROGRAM_ID in environment secrets to enable Payoneer checkout.',
-        orderId: dbOrder.id,
-        orderNumber: dbOrder.order_number,
-        providerConfigured: false,
+      const pn = await createPayoneerCheckoutSession(
+        savedOrder,
+        confirmationUrl,
+        cancelUrl,
+        `${origin}/api/webhooks/payoneer`,
+      );
+      await updateOrderRecord(savedOrder.id, { payment_reference_id: pn.longId });
+      res.status(201).json({
+        orderId: savedOrder.id,
+        orderNumber: savedOrder.order_number,
+        totalAmount: savedOrder.total_amount,
+        paymentMethod: 'payoneer',
+        providerConfigured: true,
+        redirectUrl: pn.redirectUrl,
       });
     } catch (err) {
       console.error('Checkout creation error:', err);
@@ -604,11 +635,11 @@ async function startServer() {
     }
   });
 
-  // Server-side PayPal capture endpoint (verifies captured amount & deducts inventory once)
+  // Server-side PayPal capture endpoint (strictly validates order reference, provider, currency & amount)
   app.post('/api/payments/paypal/capture', checkoutLimiter, async (req, res) => {
     const schema = z.object({
-      orderId: z.string().min(1),
-      paypalOrderId: z.string().min(1),
+      orderId: z.string().min(1).max(160),
+      paypalOrderId: z.string().min(1).max(160),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -620,21 +651,44 @@ async function startServer() {
       return;
     }
     try {
-      const capture = await capturePayPalOrder(parsed.data.paypalOrderId);
-      if (capture.status !== 'COMPLETED') {
-        res.status(400).json({ error: `PayPal payment not completed (${capture.status}).` });
-        return;
-      }
       const state = await readStore();
       const order = state.orders.find((o) => o.id === parsed.data.orderId);
       if (!order) {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
+      if (order.payment_method !== 'paypal') {
+        res.status(400).json({ error: 'This order is not configured for PayPal payment.' });
+        return;
+      }
+      if (order.payment_status === 'paid') {
+        res.json({
+          ok: true,
+          alreadyProcessed: true,
+          orderNumber: order.order_number,
+          transactionId: order.payment_reference_id,
+        });
+        return;
+      }
+      if (!order.payment_reference_id || order.payment_reference_id !== parsed.data.paypalOrderId) {
+        res.status(400).json({ error: 'PayPal order reference does not match this order.' });
+        return;
+      }
+
+      const capture = await capturePayPalOrder(parsed.data.paypalOrderId);
+      if (capture.status !== 'COMPLETED' || capture.captureStatus !== 'COMPLETED') {
+        res.status(400).json({ error: `PayPal payment not completed (${capture.captureStatus || capture.status}).` });
+        return;
+      }
+      if (!capture.orderId || capture.orderId !== order.id) {
+        res.status(400).json({ error: 'PayPal order custom reference mismatch.' });
+        return;
+      }
       if (capture.currency !== 'USD' || Math.abs(capture.capturedAmount - order.total_amount) > 0.01) {
         res.status(400).json({ error: 'Captured amount mismatch. Payment flagged for review.' });
         return;
       }
+
       const result = await finalizePaidOrder({
         orderId: order.id,
         provider: 'paypal',
@@ -643,16 +697,25 @@ async function startServer() {
         idempotencyKey: `paypal-capture:${capture.captureId ?? capture.paypalOrderId}`,
         eventType: 'PAYMENT.CAPTURE.COMPLETED',
         amount: capture.capturedAmount,
+        currency: capture.currency,
         rawPayload: capture,
       });
       if (result.insufficientStock) {
         res.status(409).json({ error: result.insufficientStock });
         return;
       }
+      if (result.errorReason) {
+        res.status(400).json({ error: result.errorReason });
+        return;
+      }
+      if (!result.order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
       res.json({
         ok: true,
         alreadyProcessed: result.alreadyProcessed,
-        orderNumber: result.order?.order_number,
+        orderNumber: result.order.order_number,
         transactionId: capture.captureId,
       });
     } catch (err) {
@@ -674,26 +737,43 @@ async function startServer() {
       const eventType = String(event.event_type ?? '');
       if (eventType === 'PAYMENT.CAPTURE.COMPLETED') {
         const resource = (event.resource ?? {}) as Record<string, unknown>;
-        const orderId = String(resource.custom_id ?? '');
-        const captureId = String(resource.id ?? '');
+        const captureStatus = String(resource.status ?? '').toUpperCase();
+        const orderId = String(resource.custom_id ?? '').trim();
+        const captureId = String(resource.id ?? '').trim();
+        const relatedOrderId = String(
+          ((resource.supplementary_data as Record<string, unknown> | undefined)?.related_ids as Record<string, unknown> | undefined)?.order_id ?? '',
+        ).trim();
         const amountObj = (resource.amount ?? {}) as { value?: string; currency_code?: string };
+        const currency = String(amountObj.currency_code ?? '').toUpperCase();
         const amount = Number(amountObj.value ?? 0);
-        if (orderId && captureId && amountObj.currency_code === 'USD') {
-          await finalizePaidOrder({
+
+        if (
+          orderId &&
+          captureId &&
+          relatedOrderId &&
+          currency === 'USD' &&
+          amount > 0 &&
+          (!captureStatus || captureStatus === 'COMPLETED')
+        ) {
+          const result = await finalizePaidOrder({
             orderId,
             provider: 'paypal',
-            providerOrderId: String(
-              ((resource.supplementary_data as Record<string, unknown> | undefined)?.related_ids as Record<string, unknown> | undefined)?.order_id ?? '',
-            ) || null,
+            providerOrderId: relatedOrderId,
             providerTransactionId: captureId,
             idempotencyKey: `paypal-webhook:${captureId}`,
             eventType,
             amount,
+            currency,
             rawPayload: event,
           });
+          if (result.errorReason) {
+            console.warn('PayPal webhook rejected mismatch:', result.errorReason);
+          }
+          res.json({ received: true, status: result.status });
+          return;
         }
       }
-      res.json({ received: true });
+      res.json({ received: true, ignored: true });
     } catch (err) {
       console.error('PayPal webhook error:', err);
       res.status(500).json({ error: 'Webhook processing failed.' });
@@ -712,17 +792,28 @@ async function startServer() {
       return;
     }
     try {
-      if (event.type === 'checkout.session.completed') {
+      if (
+        event.type === 'checkout.session.completed' ||
+        event.type === 'checkout.session.async_payment_succeeded'
+      ) {
         const session = event.data.object as {
           id: string;
+          payment_status?: string | null;
           payment_intent?: string | null;
           amount_total?: number | null;
           currency?: string | null;
           metadata?: { orderId?: string };
         };
-        const orderId = session.metadata?.orderId;
-        if (orderId && session.currency === 'usd' && typeof session.amount_total === 'number') {
-          await finalizePaidOrder({
+        const orderId = session.metadata?.orderId?.trim();
+        const currency = String(session.currency ?? '').toUpperCase();
+        if (
+          orderId &&
+          session.payment_status === 'paid' &&
+          currency === 'USD' &&
+          typeof session.amount_total === 'number' &&
+          session.amount_total > 0
+        ) {
+          const result = await finalizePaidOrder({
             orderId,
             provider: 'stripe',
             providerOrderId: session.id,
@@ -730,11 +821,17 @@ async function startServer() {
             idempotencyKey: `stripe-event:${event.id}`,
             eventType: event.type,
             amount: session.amount_total / 100,
-            rawPayload: { eventId: event.id, sessionId: session.id },
+            currency,
+            rawPayload: { eventId: event.id, sessionId: session.id, paymentStatus: session.payment_status },
           });
+          if (result.errorReason) {
+            console.warn('Stripe webhook rejected mismatch:', result.errorReason);
+          }
+          res.json({ received: true, status: result.status });
+          return;
         }
       }
-      res.json({ received: true });
+      res.json({ received: true, ignored: true });
     } catch (err) {
       console.error('Stripe webhook error:', err);
       res.status(500).json({ error: 'Webhook processing failed.' });
@@ -755,19 +852,31 @@ async function startServer() {
         amount?: number;
         currency?: string;
       };
-      if (payload.transactionId && payload.statusCode === 'charged' && payload.currency === 'USD') {
-        await finalizePaidOrder({
-          orderId: payload.transactionId,
+      const orderId = String(payload.transactionId ?? '').trim();
+      const longId = String(payload.longId ?? '').trim();
+      const statusCode = String(payload.statusCode ?? '').toLowerCase();
+      const currency = String(payload.currency ?? '').toUpperCase();
+      const amount = Number(payload.amount ?? 0);
+
+      if (orderId && longId && statusCode === 'charged' && currency === 'USD' && Number.isFinite(amount) && amount > 0) {
+        const result = await finalizePaidOrder({
+          orderId,
           provider: 'payoneer',
-          providerOrderId: payload.longId ?? null,
-          providerTransactionId: payload.longId ?? payload.transactionId,
-          idempotencyKey: `payoneer:${payload.longId ?? payload.transactionId}`,
+          providerOrderId: longId,
+          providerTransactionId: longId,
+          idempotencyKey: `payoneer:${longId}`,
           eventType: 'CHARGE_COMPLETED',
-          amount: Number(payload.amount ?? 0),
+          amount,
+          currency,
           rawPayload: payload as Record<string, unknown>,
         });
+        if (result.errorReason) {
+          console.warn('Payoneer webhook rejected mismatch:', result.errorReason);
+        }
+        res.json({ received: true, status: result.status });
+        return;
       }
-      res.json({ received: true });
+      res.json({ received: true, ignored: true });
     } catch (err) {
       console.error('Payoneer webhook error:', err);
       res.status(500).json({ error: 'Webhook processing failed.' });
@@ -886,25 +995,39 @@ async function startServer() {
       res.status(401).json({ error: 'Invalid or expired session.' });
       return;
     }
-    const orders = await getOrdersForCustomer(data.user.id);
-    res.json({ orders });
+    try {
+      const orders = await getOrdersForCustomer(data.user.id);
+      res.json({ orders });
+    } catch (err) {
+      console.error('Customer orders lookup error:', err);
+      res.status(500).json({ error: 'Unable to load customer orders.' });
+    }
   });
 
   // ---------------- Admin Authentication ----------------
 
   app.get('/api/auth/status', async (_req, res) => {
-    const state = await readStore();
-    const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
-    const hasClaimedAdmin = state.admins.some((a) => a.is_active && Boolean(a.password_hash));
-    res.json({
-      needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseConfigured(),
-      supabaseConfigured: isSupabaseConfigured(),
-      storageMode: getStorageMode(),
-      envAdminConfigured: envConfigured,
-    });
+    try {
+      const state = await readStore();
+      const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
+      const hasClaimedAdmin = state.admins.some((a) => a.is_active && Boolean(a.password_hash));
+      res.json({
+        needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseConfigured(),
+        supabaseConfigured: isSupabaseConfigured(),
+        storageMode: getStorageMode(),
+        envAdminConfigured: envConfigured,
+      });
+    } catch (err) {
+      console.error('Auth status read error:', err);
+      res.status(500).json({ error: 'Unable to verify store status.' });
+    }
   });
 
   app.post('/api/auth/setup-admin', authLimiter, async (req, res) => {
+    if (isSupabaseConfigured()) {
+      res.status(403).json({ error: 'Admin accounts are managed through Supabase Auth and the admins allowlist.' });
+      return;
+    }
     const state = await readStore();
     if (process.env.ADMIN_PASSWORD?.trim()) {
       res.status(403).json({ error: 'Admin credentials are managed via environment variables.' });
@@ -978,12 +1101,17 @@ async function startServer() {
       const sb = getSupabaseAdmin()!;
       const { data, error } = await sb.auth.signInWithPassword({ email, password });
       if (!error && data.session && data.user?.email) {
-        const { data: adminRow } = await sb
+        const { data: adminRow, error: adminErr } = await sb
           .from('admins')
           .select('id, email, full_name, is_active')
           .eq('email', data.user.email.toLowerCase())
           .eq('is_active', true)
           .maybeSingle();
+        if (adminErr) {
+          console.error('Admin allowlist check error:', adminErr.message);
+          res.status(500).json({ error: 'Unable to verify administrator access.' });
+          return;
+        }
         if (!adminRow) {
           res.status(403).json({ error: 'This account does not have administrator access.' });
           return;
@@ -1186,14 +1314,35 @@ async function startServer() {
         return;
       }
     }
+    if (data.salePrice !== null && data.salePrice !== undefined && data.salePrice > data.regularPrice) {
+      res.status(400).json({ error: 'Sale price cannot exceed regular price.' });
+      return;
+    }
+    for (const v of data.variants) {
+      if (v.salePrice !== null && v.salePrice !== undefined && v.salePrice > v.regularPrice) {
+        res.status(400).json({ error: `Variant ${v.sku} sale price cannot exceed regular price.` });
+        return;
+      }
+    }
     const now = new Date().toISOString();
-    const state = await readStore();
+    let state;
+    try {
+      state = await readStore();
+    } catch (err) {
+      console.error('Product save read error:', err);
+      res.status(500).json({ error: 'Database unavailable.' });
+      return;
+    }
     const id = data.id?.trim() || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const slug = sanitizeSlug(data.slug || data.title);
     const cat = state.categories.find((c) => c.id === data.categoryId);
+    if (!cat) {
+      res.status(400).json({ error: 'Selected category does not exist.' });
+      return;
+    }
     const existingCollections = new Set(data.collections ?? ['all']);
     existingCollections.add('all');
-    if (cat) existingCollections.add(cat.slug);
+    existingCollections.add(cat.slug);
 
     // Ensure unique slug & SKU
     const dupSlug = state.products.find((p) => p.slug === slug && p.id !== id);
