@@ -164,6 +164,45 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     window.setTimeout(() => setBanner(null), 5000);
   };
 
+  const handleProductMediaUpload = async (file: File) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'] as const;
+    if (!allowedTypes.includes(file.type as typeof allowedTypes[number])) {
+      flash('error', 'Choose a JPEG, PNG, or WebP image.');
+      return;
+    }
+    if (file.size > 1_400_000) {
+      flash('error', 'Product images must be smaller than 1.4 MB.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const base64 = result.includes(',') ? result.slice(result.indexOf(',') + 1) : '';
+          if (!base64) reject(new Error('Unable to read the selected image.'));
+          else resolve(base64);
+        };
+        reader.onerror = () => reject(new Error('Unable to read the selected image.'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await adminApi.uploadProductMedia({
+        fileName: file.name,
+        contentType: file.type as 'image/jpeg' | 'image/png' | 'image/webp',
+        data,
+      });
+      setPGalleryText((current) => [uploaded.url, ...current.split(/\\r?\\n/).map((url) => url.trim()).filter(Boolean)]
+        .filter((url, index, all) => all.indexOf(url) === index)
+        .join('\\n'));
+      flash('ok', 'Product image uploaded and added to the gallery.');
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to upload product image.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const loadAll = async () => {
     setBusy(true);
     try {
@@ -930,6 +969,21 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   <div className="zc-field">
                     <label className="zc-label">Primary Image ALT Text</label>
                     <input className="zc-input" value={pImageAlt} onChange={(e) => setPImageAlt(e.target.value)} />
+                  </div>
+                  <div className="zc-field zc-field--full">
+                    <label className="zc-label">Upload Product Image (JPEG, PNG, WebP · max 1.4 MB)</label>
+                    <input
+                      className="zc-input"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={busy}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void handleProductMediaUpload(file);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                    <small style={{ color: 'var(--zc-muted)' }}>Uploads securely to Supabase Storage and inserts the public URL into the gallery below.</small>
                   </div>
                   <div className="zc-field zc-field--full">
                     <label className="zc-label">Image Gallery URLs (one per line — first is primary)</label>
