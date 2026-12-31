@@ -165,6 +165,7 @@ export const adminApi = {
     apiFetch<{
       needsSetup: boolean;
       supabaseConfigured: boolean;
+      supabaseAuthConfigured: boolean;
       storageMode: 'supabase' | 'local';
       envAdminConfigured: boolean;
     }>('/api/auth/status'),
