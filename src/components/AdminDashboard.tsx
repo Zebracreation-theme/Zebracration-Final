@@ -501,10 +501,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const handleSaveStock = async (variantId: string) => {
     const draft = invDrafts[variantId];
     if (!draft) return;
+    const variant = products.flatMap((product) => product.variants).find((item) => item.id === variantId);
+    const reserved = Number(variant?.reserved ?? 0);
+    const desiredAvailable = Math.max(0, Number(draft.qty) || 0);
     try {
+      // The editor controls sellable stock; keep active reservations on top of it.
       await adminApi.updateInventory(
         variantId,
-        Math.max(0, Number(draft.qty) || 0),
+        desiredAvailable + reserved,
         Math.max(0, Number(draft.threshold) || 5),
       );
       flash('ok', 'Inventory updated.');
@@ -1219,6 +1223,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
             <h2 className="zc-heading" style={{ fontSize: '1.45rem', marginBottom: 14 }}>
               Live Variant Inventory
             </h2>
+            <p className="zc-track-note" style={{ marginBottom: 12 }}>
+              Available quantity excludes units currently held by active checkouts. Edits change physical on-hand stock and preserve those reservations.
+            </p>
             <div className="zc-table-wrap">
               <table className="zc-table">
                 <thead>
@@ -1226,7 +1233,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <th>Product</th>
                     <th>Variant</th>
                     <th>SKU</th>
-                    <th>Quantity</th>
+                    <th>Available</th>
+                    <th>Reserved</th>
                     <th>Low Threshold</th>
                     <th>Save</th>
                   </tr>
@@ -1258,6 +1266,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               }
                             />
                           </td>
+                          <td className="zc-tabular">{v.reserved ?? 0}</td>
                           <td>
                             <input
                               type="number"
