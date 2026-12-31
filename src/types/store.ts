@@ -314,6 +314,39 @@ export interface CustomerOrderSummary {
   previewTitle: string;
 }
 
+export type FitFeedback = 'runs_small' | 'true_to_size' | 'runs_large';
+
+export interface ProductReview {
+  id: string;
+  productId: string;
+  reviewerName: string;
+  educatorRole: string;
+  rating: number;
+  fitFeedback: FitFeedback | null;
+  title: string;
+  comment: string;
+  verifiedPurchase: boolean;
+  createdAt: string;
+}
+
+export interface RatingBreakdownItem {
+  stars: 5 | 4 | 3 | 2 | 1;
+  count: number;
+  percentage: number;
+}
+
+export interface ProductReviewSummary {
+  totalReviews: number;
+  averageRating: number;
+  breakdown: RatingBreakdownItem[];
+  fitSummary: {
+    runsSmall: number;
+    trueToSize: number;
+    runsLarge: number;
+    total: number;
+  };
+}
+
 export type AppView =
   | { name: 'home' }
   | { name: 'collection'; handle: string }

@@ -10,15 +10,19 @@ import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import {
   createOrderRecord,
+  createProductReview,
   createSupabaseAuthClient,
   deleteCategoryById,
   deleteDiscountRuleById,
   deleteProductById,
   finalizePaidOrder,
   findOrderWithItemsByNumber,
+  findPublishedProductById,
   getOrdersForCustomer,
+  getProductReviews,
   getStorageMode,
   getSupabaseAdmin,
+  hasVerifiedPurchaseForProduct,
   isSupabaseConfigured,
   readStore,
   saveAdminRecord,
@@ -67,12 +71,14 @@ import {
 } from './server/security.ts';
 import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
-import type { DbOrder, DbOrderItem, DbProductImage, DbProductVariant, DbInventory } from './server/types.ts';
+import type { DbOrder, DbOrderItem, DbProductImage, DbProductReview, DbProductVariant, DbInventory } from './server/types.ts';
 import type {
   CustomerOrderSummary,
   OrderTrackingCarrier,
   OrderTrackingDetails,
   OrderTrackingStep,
+  ProductReview,
+  ProductReviewSummary,
 } from './src/types/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -142,6 +148,14 @@ async function startServer() {
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many order lookup attempts. Please try again in 15 minutes.' },
+  });
+
+  const reviewSubmitLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many review submissions. Please try again shortly.' },
   });
 
   app.use('/api', apiLimiter);
@@ -1294,6 +1308,159 @@ async function startServer() {
     } catch (err) {
       console.error('Customer order track error:', err);
       res.status(500).json({ error: 'Unable to load tracking details right now.' });
+    }
+  });
+
+  // ---------------- Product Reviews & Rating Breakdown ----------------
+
+  function stripControlChars(value: string): string {
+    return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  }
+
+  function mapPublicReview(row: DbProductReview): ProductReview {
+    return {
+      id: row.id,
+      productId: row.product_id,
+      reviewerName: row.reviewer_name,
+      educatorRole: row.educator_role,
+      rating: Number(row.rating),
+      fitFeedback: row.fit_feedback,
+      title: row.title,
+      comment: row.comment,
+      verifiedPurchase: Boolean(row.verified_purchase),
+      createdAt: row.created_at,
+    };
+  }
+
+  function buildReviewSummary(reviews: ProductReview[]): ProductReviewSummary {
+    const totalReviews = reviews.length;
+    const counts: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let ratingSum = 0;
+    let runsSmall = 0;
+    let trueToSize = 0;
+    let runsLarge = 0;
+
+    for (const review of reviews) {
+      const clamped = Math.min(5, Math.max(1, Math.round(review.rating))) as 1 | 2 | 3 | 4 | 5;
+      counts[clamped] += 1;
+      ratingSum += clamped;
+      if (review.fitFeedback === 'runs_small') runsSmall += 1;
+      else if (review.fitFeedback === 'true_to_size') trueToSize += 1;
+      else if (review.fitFeedback === 'runs_large') runsLarge += 1;
+    }
+
+    const breakdown: ProductReviewSummary['breakdown'] = ([5, 4, 3, 2, 1] as const).map((stars) => ({
+      stars,
+      count: counts[stars],
+      percentage: totalReviews > 0 ? Math.round((counts[stars] / totalReviews) * 100) : 0,
+    }));
+
+    return {
+      totalReviews,
+      averageRating: totalReviews > 0 ? Math.round((ratingSum / totalReviews) * 10) / 10 : 0,
+      breakdown,
+      fitSummary: {
+        runsSmall,
+        trueToSize,
+        runsLarge,
+        total: runsSmall + trueToSize + runsLarge,
+      },
+    };
+  }
+
+  const createReviewSchema = z.object({
+    reviewerName: z.string().trim().min(2, 'Please enter your name (at least 2 characters).').max(80),
+    educatorRole: z.string().trim().max(80).optional().default(''),
+    rating: z.number().int().min(1, 'Please select a star rating.').max(5),
+    fitFeedback: z.enum(['runs_small', 'true_to_size', 'runs_large']).nullable().optional().default(null),
+    title: z.string().trim().min(3, 'Please add a short review headline.').max(120),
+    comment: z.string().trim().min(10, 'Please share at least a sentence about your experience.').max(1500),
+  });
+
+  app.get('/api/products/:productId/reviews', async (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    if (!productId || productId.length > 120) {
+      res.status(400).json({ error: 'Invalid product ID.' });
+      return;
+    }
+    try {
+      const product = await findPublishedProductById(productId);
+      if (!product) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      const rows = await getProductReviews(product.id);
+      const reviews = rows.map(mapPublicReview);
+      res.json({
+        summary: buildReviewSummary(reviews),
+        reviews,
+      });
+    } catch (err) {
+      console.error('Product reviews GET error:', err);
+      res.status(500).json({ error: 'Unable to load customer reviews right now.' });
+    }
+  });
+
+  app.post('/api/products/:productId/reviews', reviewSubmitLimiter, async (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    if (!productId || productId.length > 120) {
+      res.status(400).json({ error: 'Invalid product ID.' });
+      return;
+    }
+    const parsed = createReviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Please complete all required review fields.',
+      });
+      return;
+    }
+    try {
+      const product = await findPublishedProductById(productId);
+      if (!product) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      // Compute verified purchase status strictly on the server if caller provides a valid session token
+      let verifiedPurchase = false;
+      const authHeader = req.headers.authorization;
+      if (authHeader?.startsWith('Bearer ') && isSupabaseConfigured()) {
+        try {
+          const sb = getSupabaseAdmin()!;
+          const { data } = await sb.auth.getUser(authHeader.slice(7).trim());
+          if (data.user?.id) {
+            verifiedPurchase = await hasVerifiedPurchaseForProduct(data.user.id, product.id);
+          }
+        } catch {
+          verifiedPurchase = false;
+        }
+      }
+
+      const created = await createProductReview({
+        product_id: product.id,
+        reviewer_name: stripControlChars(parsed.data.reviewerName),
+        educator_role: stripControlChars(parsed.data.educatorRole),
+        rating: parsed.data.rating,
+        fit_feedback: parsed.data.fitFeedback ?? null,
+        title: stripControlChars(parsed.data.title),
+        comment: stripControlChars(parsed.data.comment),
+        verified_purchase: verifiedPurchase,
+      });
+
+      const allRows = await getProductReviews(product.id);
+      const reviews = allRows.map(mapPublicReview);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        review: mapPublicReview(created),
+        summary: buildReviewSummary(reviews),
+        reviews,
+      });
+    } catch (err) {
+      console.error('Product review POST error:', err);
+      const msg = err instanceof Error && err.message.includes('table missing')
+        ? 'Reviews storage is not yet initialized in Supabase.'
+        : 'Unable to save your review right now.';
+      res.status(err instanceof Error && err.message.includes('table missing') ? 503 : 500).json({ error: msg });
     }
   });
 

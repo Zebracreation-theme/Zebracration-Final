@@ -191,6 +191,19 @@ export interface DbContactMessage {
   created_at: string;
 }
 
+export interface DbProductReview {
+  id: string;
+  product_id: string;
+  reviewer_name: string;
+  educator_role: string;
+  rating: number;
+  fit_feedback: 'runs_small' | 'true_to_size' | 'runs_large' | null;
+  title: string;
+  comment: string;
+  verified_purchase: boolean;
+  created_at: string;
+}
+
 export interface LocalStoreState {
   admins: DbAdmin[];
   categories: DbCategory[];
@@ -206,4 +219,5 @@ export interface LocalStoreState {
   store_settings: DbStoreSettings;
   newsletter_subscribers: DbNewsletterSubscriber[];
   contact_messages: DbContactMessage[];
+  product_reviews: DbProductReview[];
 }

@@ -15,6 +15,7 @@ import type {
   DbPaymentTransaction,
   DbProduct,
   DbProductImage,
+  DbProductReview,
   DbProductVariant,
   DbStoreSettings,
   LocalStoreState,
@@ -159,6 +160,7 @@ async function ensureLocalState(): Promise<LocalStoreState> {
         ...createInitialSeedState().store_settings,
         ...(parsed.store_settings ?? {}),
       },
+      product_reviews: Array.isArray(parsed.product_reviews) ? parsed.product_reviews : [],
     };
     return stateCache;
   } catch {
@@ -269,6 +271,7 @@ export async function readStore(): Promise<LocalStoreState> {
         : { ...DEFAULT_STORE_SETTINGS },
       newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
       contact_messages: (contactRes.data ?? []) as DbContactMessage[],
+      product_reviews: [],
     };
   }
   return ensureLocalState();
@@ -899,5 +902,134 @@ export async function findOrderWithItemsByNumber(
     items,
     supportEmail: state.store_settings.support_email || DEFAULT_STORE_SETTINGS.support_email,
   };
+}
+
+export async function findPublishedProductById(productId: string): Promise<DbProduct | null> {
+  const cleanId = productId.trim();
+  if (!cleanId) return null;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('products')
+      .select('*')
+      .eq('id', cleanId)
+      .eq('status', 'published')
+      .maybeSingle();
+    assertNoDbError('products (lookup by id)', error);
+    return data ? normalizeProduct(data as DbProduct) : null;
+  }
+
+  const state = await ensureLocalState();
+  const match = state.products.find((p) => p.id === cleanId && p.status === 'published');
+  return match ? normalizeProduct(match) : null;
+}
+
+export async function getProductReviews(productId: string): Promise<DbProductReview[]> {
+  const cleanId = productId.trim();
+  if (!cleanId) return [];
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('product_reviews')
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .eq('product_id', cleanId)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      return [];
+    }
+    assertNoDbError('product_reviews (list)', error);
+    return ((data ?? []) as DbProductReview[]).map((r) => ({
+      ...r,
+      rating: Number(r.rating),
+      verified_purchase: Boolean(r.verified_purchase),
+    }));
+  }
+
+  const state = await ensureLocalState();
+  const list = Array.isArray(state.product_reviews) ? state.product_reviews : [];
+  return list
+    .filter((r) => r.product_id === cleanId)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+}
+
+export async function hasVerifiedPurchaseForProduct(
+  userId: string,
+  productId: string,
+): Promise<boolean> {
+  if (!userId || !productId) return false;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data: orders, error: ordersErr } = await sb
+      .from('orders')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('payment_status', 'paid');
+    if (ordersErr || !orders || orders.length === 0) return false;
+    const orderIds = orders.map((o) => (o as { id: string }).id);
+    const { data: items, error: itemsErr } = await sb
+      .from('order_items')
+      .select('id')
+      .in('order_id', orderIds)
+      .eq('product_id', productId)
+      .limit(1);
+    return !itemsErr && Boolean(items && items.length > 0);
+  }
+  const state = await ensureLocalState();
+  const paidOrderIds = new Set(
+    state.orders
+      .filter((o) => o.user_id === userId && o.payment_status === 'paid')
+      .map((o) => o.id),
+  );
+  return state.order_items.some(
+    (item) => paidOrderIds.has(item.order_id) && item.product_id === productId,
+  );
+}
+
+export async function createProductReview(
+  input: Omit<DbProductReview, 'id' | 'created_at'>,
+): Promise<DbProductReview> {
+  const createdAt = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('product_reviews')
+      .insert({
+        product_id: input.product_id,
+        reviewer_name: input.reviewer_name,
+        educator_role: input.educator_role,
+        rating: input.rating,
+        fit_feedback: input.fit_feedback,
+        title: input.title,
+        comment: input.comment,
+        verified_purchase: input.verified_purchase,
+        created_at: createdAt,
+      })
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .single();
+    assertNoDbError('product_reviews (insert)', error);
+    const row = data as DbProductReview;
+    return {
+      ...row,
+      rating: Number(row.rating),
+      verified_purchase: Boolean(row.verified_purchase),
+    };
+  }
+
+  const record: DbProductReview = {
+    ...input,
+    id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    created_at: createdAt,
+  };
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.product_reviews)) {
+      state.product_reviews = [];
+    }
+    state.product_reviews.unshift(record);
+    return record;
+  });
 }
 

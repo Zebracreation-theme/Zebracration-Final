@@ -5,11 +5,14 @@ import type {
   CustomerOrderSummary,
   CustomerUser,
   DiscountRule,
+  FitFeedback,
   OrderRecord,
   OrderStatus,
   OrderTrackingDetails,
   PaymentMethod,
   Product,
+  ProductReview,
+  ProductReviewSummary,
   ProductStatus,
   StoreSettings,
 } from '../types/store';
@@ -143,6 +146,33 @@ export const storefrontApi = {
       method: 'POST',
       body: JSON.stringify({ orderNumber, email }),
     }),
+  getProductReviews: (productId: string) =>
+    apiFetch<{ summary: ProductReviewSummary; reviews: ProductReview[] }>(
+      `/api/products/${encodeURIComponent(productId)}/reviews`,
+    ),
+  submitProductReview: (
+    productId: string,
+    payload: {
+      reviewerName: string;
+      educatorRole?: string;
+      rating: number;
+      fitFeedback?: FitFeedback | null;
+      title: string;
+      comment: string;
+    },
+  ) =>
+    apiFetch<{
+      review: ProductReview;
+      summary: ProductReviewSummary;
+      reviews: ProductReview[];
+    }>(
+      `/api/products/${encodeURIComponent(productId)}/reviews`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      'customer',
+    ),
 };
 
 export const customerApi = {

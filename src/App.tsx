@@ -14,6 +14,7 @@ import {
   Ruler,
   Shirt,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import {
   EDITORIAL_MEDIA,
@@ -32,6 +33,7 @@ import { SizeGuideModal } from './components/SizeGuideModal';
 import { CheckoutView } from './components/CheckoutView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CustomerAccountView } from './components/CustomerAccountView';
+import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
 import type {
   AppView,
@@ -40,6 +42,7 @@ import type {
   CollectionMeta,
   CustomerUser,
   Product,
+  ProductReviewSummary,
 } from './types/store';
 
 function CategoryIcon({ name }: { name: string }) {
@@ -159,6 +162,7 @@ export function App() {
   const [selectedSize, setSelectedSize] = useState('');
   const [selectedColor, setSelectedColor] = useState('');
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
+  const [reviewSummary, setReviewSummary] = useState<ProductReviewSummary | null>(null);
   const [contactSent, setContactSent] = useState(false);
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
@@ -959,6 +963,34 @@ export function App() {
                   <div style={{ paddingTop: 10 }}>
                     <p className="zc-eyebrow">{activeProduct.subject}</p>
                     <h1 className="zc-heading zc-pdp__title">{activeProduct.title}</h1>
+                    <button
+                      type="button"
+                      className="zc-pdp-rating-link"
+                      onClick={() =>
+                        document
+                          .getElementById('product-reviews')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                      }
+                    >
+                      <Star
+                        size={14}
+                        strokeWidth={1.75}
+                        className={
+                          reviewSummary && reviewSummary.totalReviews > 0
+                            ? 'zc-star--filled'
+                            : 'zc-star--empty'
+                        }
+                        aria-hidden="true"
+                      />
+                      {reviewSummary && reviewSummary.totalReviews > 0 ? (
+                        <span className="zc-tabular">
+                          {reviewSummary.averageRating.toFixed(1)} · {reviewSummary.totalReviews}{' '}
+                          {reviewSummary.totalReviews === 1 ? 'review' : 'reviews'}
+                        </span>
+                      ) : (
+                        <span>Write the first review</span>
+                      )}
+                    </button>
 
                     <div className="zc-pdp__price">
                       <span>{formatUsd(selectedVariant ? (
@@ -1136,6 +1168,14 @@ export function App() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {activeProduct && (
+                <ProductReviewsSection
+                  productId={activeProduct.id}
+                  productTitle={activeProduct.title}
+                  onSummaryChange={setReviewSummary}
+                />
               )}
             </div>
           </section>

@@ -584,5 +584,6 @@ export function createInitialSeedState(): LocalStoreState {
     store_settings,
     newsletter_subscribers: [],
     contact_messages: [],
+    product_reviews: [],
   };
 }
