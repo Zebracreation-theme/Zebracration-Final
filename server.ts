@@ -817,23 +817,21 @@ async function startServer() {
         currency: capture.currency,
         rawPayload: capture,
       });
-      if (result.insufficientStock) {
-        res.status(409).json({ error: result.insufficientStock });
-        return;
-      }
-      if (result.errorReason) {
-        const manualReview = result.status === 'reservation_expired';
+      if (result.insufficientStock || result.errorReason) {
+        const manualReview = Boolean(result.reconciliationRecorded);
         if (manualReview) {
-          console.error('Captured PayPal payment requires manual inventory/payment review:', {
+          console.error('Captured PayPal payment was durably queued for inventory/payment review:', {
             orderId: order.id,
             captureId: capture.captureId,
+            status: result.status,
           });
         }
         res.status(manualReview ? 409 : 400).json({
           error: manualReview
-            ? 'PayPal captured the payment, but the inventory hold expired. Do not pay again; contact support with your order number.'
-            : result.errorReason,
+            ? 'PayPal captured the payment, but stock could not be confirmed. A support review has been recorded. Do not pay again; contact support with your order number.'
+            : result.insufficientStock || result.errorReason,
           manualReview,
+          reconciliationRecorded: manualReview,
         });
         return;
       }
@@ -895,7 +893,7 @@ async function startServer() {
             currency,
             rawPayload: event,
           });
-          if (result.errorReason || result.insufficientStock || !result.order) {
+          if ((result.errorReason || result.insufficientStock || !result.order) && !result.reconciliationRecorded) {
             console.error('PayPal captured payment could not be reconciled; manual review required:', {
               orderId,
               captureId,
@@ -960,7 +958,7 @@ async function startServer() {
             currency,
             rawPayload: { eventId: event.id, sessionId: session.id, paymentStatus: session.payment_status },
           });
-          if (result.errorReason || result.insufficientStock || !result.order) {
+          if ((result.errorReason || result.insufficientStock || !result.order) && !result.reconciliationRecorded) {
             console.error('Stripe paid checkout could not be reconciled; manual review required:', {
               orderId,
               sessionId: session.id,
@@ -1013,7 +1011,7 @@ async function startServer() {
           currency,
           rawPayload: payload as Record<string, unknown>,
         });
-        if (result.errorReason || result.insufficientStock || !result.order) {
+        if ((result.errorReason || result.insufficientStock || !result.order) && !result.reconciliationRecorded) {
           console.error('Payoneer charged transaction could not be reconciled; manual review required:', {
             orderId,
             providerReference: longId,
