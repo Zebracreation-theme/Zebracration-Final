@@ -96,22 +96,26 @@ export function CheckoutView({
       });
 
       if (result.redirectUrl) {
-        if (paymentMethod === 'paypal') {
-          if (!result.orderId || !result.paypalOrderId) {
-            throw new Error('PayPal did not return the required order references. Please contact support before retrying payment.');
-          }
-          try {
-            // Keep only non-secret order references for the PayPal return capture step.
-            sessionStorage.setItem('zc-pending-paypal-order', JSON.stringify({
-              orderId: result.orderId,
-              orderNumber: result.orderNumber,
-            }));
-          } catch {
-            throw new Error('This browser could not save the pending PayPal order. Enable session storage and retry checkout.');
-          }
-        } else {
-          onClearCart();
+        if (!result.orderId || !result.orderNumber) {
+          throw new Error('The payment provider did not return the required order reference. Contact support before retrying payment.');
         }
+        if (paymentMethod === 'paypal' && !result.paypalOrderId) {
+          throw new Error('PayPal did not return the required payment reference. Contact support before retrying payment.');
+        }
+        try {
+          // Keep non-secret references in this browser session; never put customer email in the URL.
+          sessionStorage.setItem('zc-pending-checkout', JSON.stringify({
+            orderId: result.orderId,
+            orderNumber: result.orderNumber,
+            email: email.trim().toLowerCase(),
+            paymentMethod,
+            paypalOrderId: result.paypalOrderId ?? null,
+            sessionId: result.sessionId ?? null,
+          }));
+        } catch {
+          throw new Error('This browser could not save your pending order reference. Enable session storage before starting payment.');
+        }
+        // Keep the cart intact until the server confirms that payment is paid.
         window.location.assign(result.redirectUrl);
         return;
       }
