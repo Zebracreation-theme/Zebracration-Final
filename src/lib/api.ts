@@ -9,10 +9,18 @@ import type {
   Product,
   ProductStatus,
   StoreSettings,
+  CustomerOrderSummary,
+  CustomerUser,
+  OrderTrackingDetails,
 } from '../types/store';
 
 // Admin session token held strictly in JS memory (never written to localStorage/sessionStorage)
 let adminToken: string | null = null;
+let customerToken: string | null = null;
+
+export function setCustomerToken(token: string | null) {
+  customerToken = token;
+}
 
 export function setAdminToken(token: string | null) {
   adminToken = token;
@@ -26,6 +34,7 @@ async function apiFetch<T>(
   url: string,
   options: RequestInit = {},
   requireAdmin = false,
+  requireCustomer = false,
 ): Promise<T> {
   const headers = new Headers(options.headers);
   if (typeof options.body === 'string' && !headers.has('Content-Type')) {
@@ -33,6 +42,8 @@ async function apiFetch<T>(
   }
   if (requireAdmin && adminToken) {
     headers.set('Authorization', `Bearer ${adminToken}`);
+  } else if (requireCustomer && customerToken) {
+    headers.set('Authorization', `Bearer ${customerToken}`);
   }
   const res = await fetch(url, { ...options, headers });
   const text = await res.text();
@@ -121,18 +132,32 @@ export const storefrontApi = {
       },
     ),
   lookupOrder: (orderNumber: string, email: string) =>
-    apiFetch<{
-      orderNumber: string;
-      paymentStatus: string;
-      orderStatus: string;
-      totalAmount: number;
-      currency: string;
-      paymentMethod: string;
-      createdAt: string;
-    }>('/api/orders/lookup', {
+    apiFetch<{ tracking: OrderTrackingDetails }>('/api/orders/lookup', {
       method: 'POST',
       body: JSON.stringify({ orderNumber, email }),
     }),
+};
+
+export const customerApi = {
+  signup: (payload: { fullName: string; email: string; password: string }) =>
+    apiFetch<{ user: CustomerUser | null; token: string | null; confirmationRequired: boolean }>(
+      '/api/auth/customer/signup',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  login: (email: string, password: string) =>
+    apiFetch<{ token: string; user: CustomerUser }>(
+      '/api/auth/customer/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) },
+    ),
+  getOrders: () =>
+    apiFetch<{ orders: CustomerOrderSummary[] }>('/api/customer/orders', {}, false, true),
+  trackOrder: (orderNumber: string) =>
+    apiFetch<{ tracking: OrderTrackingDetails }>(
+      `/api/customer/orders/${encodeURIComponent(orderNumber)}/tracking`,
+      {},
+      false,
+      true,
+    ),
 };
 
 export const adminApi = {
