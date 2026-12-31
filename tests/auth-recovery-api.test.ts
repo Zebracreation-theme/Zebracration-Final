@@ -1,74 +1,122 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { customerApi } from '../src/lib/api.ts';
+import { supabaseBrowser } from '../src/lib/supabaseBrowser.ts';
 import { resolveBaseUrl } from '../server/seo.ts';
 
 test('password recovery redirect uses the configured app origin and reset-password path', () => {
   const originalAppUrl = process.env.APP_URL;
   process.env.APP_URL = 'https://store.example.test/';
   try {
-    assert.equal(`${resolveBaseUrl('internal-service.local', 'http')}/reset-password`, 'https://store.example.test/reset-password');
+    assert.equal(
+      `${resolveBaseUrl('internal-service.local', 'http')}/reset-password`,
+      'https://store.example.test/reset-password',
+    );
   } finally {
     if (originalAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = originalAppUrl;
   }
 });
 
-test('password recovery preserves 429 and Retry-After details for the cooldown UI', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ error: 'Supabase is temporarily limiting password reset emails.' }), {
-      status: 429,
-      headers: { 'Content-Type': 'application/json', 'Retry-After': '75' },
-    })) as typeof fetch;
+test('magic link uses Supabase Auth directly and targets the production callback', async () => {
+  const auth = supabaseBrowser.auth as any;
+  const original = auth.signInWithOtp;
+  let received: any = null;
+
+  auth.signInWithOtp = async (payload: any) => {
+    received = payload;
+    return { data: { user: null, session: null }, error: null };
+  };
 
   try {
-    await assert.rejects(customerApi.forgotPassword('customer@example.com'), (error: unknown) => {
+    const response = await customerApi.sendMagicLink(' Customer@Example.com ');
+    assert.equal(response.ok, true);
+    assert.equal(received.email, 'customer@example.com');
+    assert.equal(
+      received.options.emailRedirectTo,
+      'https://zebracreation.store/auth/callback',
+    );
+    assert.equal(received.options.shouldCreateUser, true);
+  } finally {
+    auth.signInWithOtp = original;
+  }
+});
+
+test('magic link preserves Supabase 429 rate-limit errors for the cooldown UI', async () => {
+  const auth = supabaseBrowser.auth as any;
+  const original = auth.signInWithOtp;
+  auth.signInWithOtp = async () => ({
+    data: { user: null, session: null },
+    error: {
+      message: 'Email rate limit exceeded',
+      status: 429,
+      code: 'over_email_send_rate_limit',
+    },
+  });
+
+  try {
+    await assert.rejects(customerApi.sendMagicLink('customer@example.com'), (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.equal((error as Error & { status?: number }).status, 429);
-      assert.equal((error as Error & { retryAfterSeconds?: number }).retryAfterSeconds, 75);
+      assert.equal((error as Error & { retryAfterSeconds?: number }).retryAfterSeconds, 60);
+      assert.equal((error as Error & { code?: string }).code, 'over_email_send_rate_limit');
       return true;
     });
   } finally {
-    globalThis.fetch = originalFetch;
+    auth.signInWithOtp = original;
   }
 });
 
-test('magic link redirect uses the configured app origin and /auth/callback path', () => {
-  const originalAppUrl = process.env.APP_URL;
-  process.env.APP_URL = 'https://zebra-creation.example.com/';
+test('Google login starts Supabase OAuth directly without the storefront API', async () => {
+  const auth = supabaseBrowser.auth as any;
+  const original = auth.signInWithOAuth;
+  let received: any = null;
+  auth.signInWithOAuth = async (payload: any) => {
+    received = payload;
+    return { data: { provider: 'google', url: 'https://accounts.google.com/o/oauth2/auth' }, error: null };
+  };
+
   try {
-    assert.equal(`${resolveBaseUrl('internal-service.local', 'http')}/auth/callback`, 'https://zebra-creation.example.com/auth/callback');
+    const response = await customerApi.googleLogin();
+    assert.equal(received.provider, 'google');
+    assert.equal(received.options.redirectTo, 'https://zebracreation.store/auth/callback');
+    assert.equal(response.url, 'https://accounts.google.com/o/oauth2/auth');
   } finally {
-    if (originalAppUrl === undefined) delete process.env.APP_URL;
-    else process.env.APP_URL = originalAppUrl;
+    auth.signInWithOAuth = original;
   }
 });
 
-test('customerApi.exchangeCallback calls /api/auth/customer/callback with code or token_hash', async () => {
-  const originalFetch = globalThis.fetch;
-  let requestedUrl = '';
-  let requestedBody = '';
+test('customer callback exchanges PKCE code directly with Supabase and returns a customer session', async () => {
+  const auth = supabaseBrowser.auth as any;
+  const original = auth.exchangeCodeForSession;
+  let receivedCode = '';
+  const user = {
+    id: 'usr-1',
+    email: 'customer@example.com',
+    email_confirmed_at: '2026-12-31T00:00:00.000Z',
+    user_metadata: { full_name: 'Customer Example' },
+  };
 
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    requestedUrl = String(input);
-    requestedBody = String(init?.body || '');
-    return new Response(
-      JSON.stringify({
-        token: 'test-access-token-123',
-        user: { id: 'usr-1', email: 'customer@example.com', emailVerified: true },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
-  }) as typeof fetch;
+  auth.exchangeCodeForSession = async (code: string) => {
+    receivedCode = code;
+    return {
+      data: {
+        session: { access_token: 'test-access-token-123', user },
+        user,
+      },
+      error: null,
+    };
+  };
 
   try {
-    const res = await customerApi.exchangeCallback({ code: 'pkce-test-code' });
-    assert.equal(requestedUrl, '/api/auth/customer/callback');
-    assert.ok(requestedBody.includes('pkce-test-code'));
-    assert.equal(res.token, 'test-access-token-123');
-    assert.equal(res.user.email, 'customer@example.com');
+    const response = await customerApi.exchangeCallback({ code: 'pkce-test-code' });
+    assert.equal(receivedCode, 'pkce-test-code');
+    assert.equal(response.token, 'test-access-token-123');
+    assert.equal(response.user.id, 'usr-1');
+    assert.equal(response.user.email, 'customer@example.com');
+    assert.equal(response.user.fullName, 'Customer Example');
+    assert.equal(response.user.emailVerified, true);
   } finally {
-    globalThis.fetch = originalFetch;
+    auth.exchangeCodeForSession = original;
   }
 });
