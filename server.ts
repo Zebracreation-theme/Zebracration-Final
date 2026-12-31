@@ -1488,26 +1488,19 @@ async function startServer() {
     }
     try {
       const sb = getSupabaseAdmin()!;
-      const now = new Date().toISOString();
-      const { data, error } = await sb
-        .from('payment_reconciliation_cases')
-        .update({
-          status: parsed.data.status,
-          resolution_notes: parsed.data.resolutionNotes,
-          resolved_by: req.admin?.sub ?? null,
-          resolved_at: now,
-          updated_at: now,
-        })
-        .eq('id', req.params.id)
-        .eq('status', 'needs_review')
-        .select('id, status')
-        .maybeSingle();
+      const { data, error } = await sb.rpc('resolve_payment_reconciliation_case', {
+        p_case_id: req.params.id,
+        p_status: parsed.data.status,
+        p_resolution_notes: parsed.data.resolutionNotes,
+        p_resolved_by: req.admin?.sub ?? null,
+      });
       if (error) throw error;
-      if (!data) {
+      const result = (data ?? {}) as { status?: string; case?: { status?: string } };
+      if (result.status !== 'resolved') {
         res.status(409).json({ error: 'Case not found or already resolved. Refresh the queue.' });
         return;
       }
-      res.json({ ok: true, status: data.status });
+      res.json({ ok: true, status: result.case?.status ?? parsed.data.status });
     } catch (err) {
       console.error('Payment reconciliation case update failed:', err);
       res.status(500).json({ error: 'Unable to save payment reconciliation resolution.' });
