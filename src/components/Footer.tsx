@@ -111,6 +111,7 @@ export function Footer({ onNavigate }: FooterProps) {
           <div>
             <h4 className="zc-footer__heading">Care &amp; Info</h4>
             <ul className="zc-footer__links">
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'size-guide' })}>Size &amp; Fit Guide</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'account' })}>Track Order / Account</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'contact' })}>Contact Us</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'shipping-policy' })}>Shipping Policy</button></li>

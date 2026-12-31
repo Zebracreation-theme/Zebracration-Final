@@ -168,14 +168,6 @@ export function CollectionView({
     );
   }, [isAll, activeCategory, categories, products, initialQuery]);
 
-  // Visual subcategory links (only show published subcategories with real products)
-  const childCategories = useMemo(() => {
-    if (!activeCategory) return [];
-    return categories
-      .filter((c) => c.parentId === activeCategory.id && c.status === 'published' && (c.productCount ?? 0) > 0)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-  }, [activeCategory, categories]);
-
   // Dynamic contextual filter options (automatically hides empty groups!)
   const availableGroups = useMemo(() => {
     const groups: Array<{
@@ -308,50 +300,33 @@ export function CollectionView({
         </nav>
 
         {/* 2 & 3 & 4. Clear H1, Short Intro & Hero Visual */}
-        <section className={`zc-col-hero ${activeCategory?.imageUrl ? 'zc-col-hero--split' : ''}`}>
-          <div className="zc-col-hero__copy">
-            <p className="zc-eyebrow">
-              {eyebrow}
-              {activeCategory?.kind === 'season' && ' · Seasonal Edit'}
-              {activeCategory?.kind === 'campaign' && ' · Limited Campaign'}
-            </p>
-            <h1 className="zc-col-hero__title">{title}</h1>
-            <p className="zc-col-hero__intro">{intro}</p>
-          </div>
-          {activeCategory?.imageUrl && (
-            <div className="zc-col-hero__media">
-              <img
-                src={activeCategory.imageUrl}
-                alt={activeCategory.imageAlt || activeCategory.name}
-                loading="eager"
-              />
-            </div>
-          )}
-        </section>
-
-        {/* 5. Visual Subcategory Links */}
-        {childCategories.length > 0 && (
-          <section className="zc-subcat-strip" aria-label="Subcategories">
-            {childCategories.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                className="zc-subcat-card"
-                onClick={() => onNavigate({ name: 'collection', handle: sub.slug })}
-              >
-                {sub.imageUrl && (
-                  <img src={sub.imageUrl} alt={sub.imageAlt || sub.name} className="zc-subcat-card__img" loading="lazy" />
-                )}
-                <div className="zc-subcat-card__meta">
-                  <span className="zc-subcat-card__name">{sub.name}</span>
-                  <span className="zc-subcat-card__count">
-                    {sub.productCount ?? 0} {sub.productCount === 1 ? 'style' : 'styles'}
-                  </span>
+        {(() => {
+          const heroImg = activeCategory?.imageUrl;
+          const showHeroMedia =
+            Boolean(heroImg) && (baseProducts.length > 0 || !heroImg!.includes('/media/product_'));
+          return (
+            <section className={`zc-col-hero ${showHeroMedia ? 'zc-col-hero--split' : ''}`}>
+              <div className="zc-col-hero__copy">
+                <p className="zc-eyebrow">
+                  {eyebrow}
+                  {activeCategory?.kind === 'season' && ' · Seasonal Edit'}
+                  {activeCategory?.kind === 'campaign' && ' · Limited Campaign'}
+                </p>
+                <h1 className="zc-col-hero__title">{title}</h1>
+                <p className="zc-col-hero__intro">{intro}</p>
+              </div>
+              {showHeroMedia && heroImg && (
+                <div className="zc-col-hero__media">
+                  <img
+                    src={heroImg}
+                    alt={activeCategory?.imageAlt || activeCategory?.name || title}
+                    loading="eager"
+                  />
                 </div>
-              </button>
-            ))}
-          </section>
-        )}
+              )}
+            </section>
+          );
+        })()}
 
         {/* 6. Contextual Filter Toolbar & Chips */}
         <section className="zc-col-controls">

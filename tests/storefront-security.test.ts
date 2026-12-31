@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialSeedState } from '../server/seedData.ts';
-import { buildServerQuote, evaluatePromoCode, hydrateProduct } from '../server/pricing.ts';
+import {
+  buildServerQuote,
+  evaluatePromoCode,
+  hydrateCategory,
+  hydrateProduct,
+} from '../server/pricing.ts';
 import {
   isCustomerFacingProduct,
   isExplicitDemoProduct,
@@ -207,4 +212,66 @@ test('explicit demo/seed flags exclude demo products from storefront and sitemap
   state.products.push(genuine);
   const liveSitemap = buildSitemapXml(state, 'shop.zebracreation.us', 'https');
   assert.equal(liveSitemap.includes('/products/genuine-admin-dress'), true);
+});
+
+test('category counts reflect empty state when only demo products exist and preserve genuine provider SKU/inventory relationships', () => {
+  const state = createInitialSeedState();
+  const publishedCategories = state.categories.filter((c) => c.status === 'published');
+  const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
+
+  // Only explicit demo products exist -> storefront sees 0 customer-facing products and 0 category count
+  const emptyFacing = state.products.filter((p) => isCustomerFacingProduct(p, publishedCategoryIds));
+  assert.equal(emptyFacing.length, 0);
+
+  const dressesCat = publishedCategories.find((c) => c.slug === 'dresses')!;
+  const emptyHydratedCat = hydrateCategory(dressesCat, emptyFacing, state.categories);
+  assert.equal(emptyHydratedCat.productCount, 0);
+
+  // Genuine provider-synced product preserves category links, SKUs, and inventory while demo rows stay untouched
+  const providerProduct = {
+    ...state.products[0],
+    id: 'prov-dress-101',
+    slug: 'provider-synced-dress',
+    sku: 'PRV-101',
+    category_id: 'cat-skater-dresses',
+    department: 'dresses',
+    is_demo: false,
+    data_source: 'provider' as const,
+  };
+  const providerVariant = {
+    ...state.product_variants[0],
+    id: 'prov-var-101',
+    product_id: 'prov-dress-101',
+    sku: 'PRV-101-DEFAULT-M',
+  };
+  const providerInventory = {
+    ...state.inventory[0],
+    id: 'prov-inv-101',
+    variant_id: 'prov-var-101',
+    quantity_available: 18,
+  };
+
+  state.products.push(providerProduct);
+  state.product_variants.push(providerVariant);
+  state.inventory.push(providerInventory);
+
+  const liveFacing = state.products.filter((p) => isCustomerFacingProduct(p, publishedCategoryIds));
+  assert.equal(liveFacing.length, 1);
+  assert.equal(liveFacing[0].id, 'prov-dress-101');
+
+  const populatedDressesCat = hydrateCategory(dressesCat, liveFacing, state.categories);
+  assert.equal(populatedDressesCat.productCount, 1);
+
+  const hydratedProvider = hydrateProduct(
+    providerProduct,
+    [],
+    state.product_variants,
+    state.inventory,
+    [],
+    state.categories,
+  );
+  assert.equal(hydratedProvider.dataSource, 'provider');
+  assert.equal(hydratedProvider.isDemo, false);
+  assert.equal(hydratedProvider.variants[0]?.sku, 'PRV-101-DEFAULT-M');
+  assert.equal(hydratedProvider.totalStock, 18);
 });

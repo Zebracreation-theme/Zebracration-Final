@@ -34,7 +34,8 @@ import { ProductCard } from './components/ProductCard';
 import { CartDrawer } from './components/CartDrawer';
 import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { SearchModal } from './components/SearchModal';
-import { SizeGuideModal } from './components/SizeGuideModal';
+import { SizeGuideModal, SizeGuidePanel } from './components/SizeGuideModal';
+import { cleanFabricSummary, getProductFitProfile } from './data/sizeGuide';
 import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
@@ -98,6 +99,7 @@ function parseRouteFromLocation(): AppView {
   if (path === '/order-confirmation') {
     return { name: 'order-confirmation', orderNumber: params.get('order') || '' };
   }
+  if (path === '/size-guide' || path === '/size-guide/') return { name: 'size-guide' };
   if (path === '/contact') return { name: 'contact' };
   const policyMatch = path.match(/^\/policies\/(shipping-policy|refund-policy|privacy-policy)\/?$/);
   if (policyMatch) {
@@ -155,6 +157,8 @@ function pathForView(view: AppView): string {
       return '/admin';
     case 'contact':
       return '/contact';
+    case 'size-guide':
+      return '/size-guide';
     case 'policy':
       return `/policies/${view.handle}`;
   }
@@ -569,10 +573,26 @@ export function App() {
   );
 
   const visibleSubjectCategories = useMemo(() => {
-    if (!catalogLoaded || catalogError) return SUBJECT_CATEGORIES;
-    const publishedSlugs = new Set(categories.map((c) => c.slug));
-    return SUBJECT_CATEGORIES.filter((sub) => publishedSlugs.has(sub.handle));
-  }, [catalogLoaded, catalogError, categories]);
+    if (!catalogLoaded || catalogError) return [];
+    const bySlug = new Map(categories.map((c) => [c.slug, c]));
+    return SUBJECT_CATEGORIES.filter((sub) => {
+      const dbCat = bySlug.get(sub.handle);
+      return Boolean(dbCat && (dbCat.productCount ?? 0) > 0);
+    }).map((sub) => {
+      const dbCat = bySlug.get(sub.handle);
+      const matchingProd = products.find(
+        (p) =>
+          p.image &&
+          (p.category === sub.handle ||
+            p.collections.includes(sub.handle) ||
+            (dbCat && p.categoryId === dbCat.id)),
+      );
+      return {
+        ...sub,
+        image: matchingProd?.image || dbCat?.imageUrl || sub.image,
+      };
+    });
+  }, [catalogLoaded, catalogError, categories, products]);
 
   const activeCollection: CollectionMeta | null = useMemo(() => {
     if (view.name !== 'collection') return null;
@@ -671,6 +691,12 @@ export function App() {
         'Secure Zebra Creation US storefront and order management.',
         pathForView(view),
         true,
+      );
+    } else if (view.name === 'size-guide') {
+      syncHeadSeo(
+        'Size & Fit Guide — US Standard Sizing (XS–2XL) | Zebra Creation',
+        'Complete US women’s apparel sizing charts for dresses, tops, leggings, skater skirts, and occasionwear in inches and centimeters, with UK/EU equivalents.',
+        '/size-guide',
       );
     } else if (view.name === 'contact') {
       syncHeadSeo(
@@ -963,9 +989,10 @@ export function App() {
                           className={`zc-season-card ${isCurrent ? 'zc-season-card--current' : ''}`}
                           onClick={() => navigate({ name: 'collection', handle: season.slug })}
                         >
-                          {season.imageUrl && (
-                            <img src={season.imageUrl} alt={season.imageAlt || season.name} loading="lazy" />
-                          )}
+                          {season.imageUrl &&
+                            ((season.productCount ?? 0) > 0 || !season.imageUrl.includes('/media/product_')) && (
+                              <img src={season.imageUrl} alt={season.imageAlt || season.name} loading="lazy" />
+                            )}
                           <div className="zc-season-card__body">
                             <div className="zc-season-card__meta">
                               <span>{season.name}</span>
@@ -1506,6 +1533,18 @@ export function App() {
                           );
                         })}
                       </div>
+                      <p className="zc-pdp-fit-hint">
+                        <span>{getProductFitProfile(activeProduct).fitLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {reviewSummary && reviewSummary.fitSummary.total > 0
+                            ? `${Math.round(
+                                (reviewSummary.fitSummary.trueToSize / reviewSummary.fitSummary.total) *
+                                  100,
+                              )}% of shoppers rate this true to size`
+                            : 'US women’s standard sizing'}
+                        </span>
+                      </p>
                     </div>
 
                     {stockNotice && <div className="zc-alert zc-alert--error">{stockNotice}</div>}
@@ -1576,7 +1615,9 @@ export function App() {
                       )}
                       <div>
                         <strong>Fabric &amp; Feel:</strong>{' '}
-                        <span style={{ color: 'var(--zc-muted)' }}>{activeProduct.fabric}</span>
+                        <span style={{ color: 'var(--zc-muted)' }}>
+                          {cleanFabricSummary(activeProduct.fabric) || activeProduct.fabric}
+                        </span>
                       </div>
                       <div>
                         <strong>Fit Notes:</strong>{' '}
@@ -1910,6 +1951,34 @@ export function App() {
                   </p>
                 )}
               </div>
+            </div>
+          </section>
+        )}
+
+        {view.name === 'size-guide' && (
+          <section className="zc-section zc-scheme-paper">
+            <div className="zc-container" style={{ maxWidth: 920 }}>
+              <button
+                type="button"
+                className="zc-btn zc-btn--text"
+                style={{ marginBottom: 20 }}
+                onClick={() => navigate({ name: 'home' })}
+              >
+                <ArrowLeft size={16} /> Back to Home
+              </button>
+              <div style={{ marginBottom: 26 }}>
+                <p className="zc-eyebrow">US Standard Sizing · XS–2XL</p>
+                <h1
+                  className="zc-heading"
+                  style={{ fontSize: 'clamp(2.1rem, 3.8vw, 3rem)', marginTop: 8 }}
+                >
+                  Size &amp; Fit Guide
+                </h1>
+                <p style={{ color: 'var(--zc-muted)', maxWidth: 620, marginTop: 8, fontSize: '0.96rem' }}>
+                  Body measurements and garment dimensions across all departments, shown in inches and centimeters with US, UK, and EU conversions.
+                </p>
+              </div>
+              <SizeGuidePanel />
             </div>
           </section>
         )}

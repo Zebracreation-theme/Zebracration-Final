@@ -399,6 +399,17 @@ export async function upsertProductBundle(payload: {
       p_inventory: payload.inventory,
     });
     assertNoDbError('rpc:upsert_product_bundle', error);
+
+    const { error: flagErr } = await sb
+      .from('products')
+      .update({
+        is_demo: Boolean(payload.product.is_demo),
+        data_source: payload.product.data_source ?? 'admin',
+      })
+      .eq('id', payload.product.id);
+    if (flagErr && flagErr.code !== '42703' && flagErr.code !== 'PGRST204') {
+      assertNoDbError('products (source flags)', flagErr);
+    }
     return;
   }
 

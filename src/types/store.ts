@@ -545,4 +545,5 @@ export type AppView =
   | { name: 'account' }
   | { name: 'admin' }
   | { name: 'contact' }
+  | { name: 'size-guide' }
   | { name: 'policy'; handle: 'shipping-policy' | 'refund-policy' | 'privacy-policy' };

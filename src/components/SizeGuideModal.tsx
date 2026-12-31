@@ -1,90 +1,489 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Ruler, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, X } from 'lucide-react';
+import {
+  GUIDE_CATEGORY_ORDER,
+  MEASURING_STEPS,
+  SIZE_GUIDE_SPECS,
+  detectGuideCategory,
+  formatMeasureNum,
+  formatMeasureRange,
+  formatSingleMeasure,
+  getProductFitProfile,
+  recommendSizeForMeasurements,
+  type FitPreference,
+  type GuideCategory,
+  type MeasureUnit,
+} from '../data/sizeGuide';
 import type { Product } from '../types/store';
-
-type GuideCategory = 'teacher' | 'occasion';
-type MeasureUnit = 'in' | 'cm';
-
-interface SizeRow {
-  size: string;
-  usNum: string;
-  bust: [number, number];
-  waist: [number, number];
-  hip: [number, number];
-  lengthPrimary: number;
-  lengthSecondary: number;
-}
-
-const TEACHER_SIZES: SizeRow[] = [
-  { size: 'XS', usNum: '0–2', bust: [31.5, 33], waist: [24, 25.5], hip: [34, 35.5], lengthPrimary: 36, lengthSecondary: 44 },
-  { size: 'S', usNum: '4–6', bust: [34, 35.5], waist: [26.5, 28], hip: [36.5, 38], lengthPrimary: 36.5, lengthSecondary: 44.5 },
-  { size: 'M', usNum: '8–10', bust: [36.5, 38.5], waist: [29, 31], hip: [39, 41], lengthPrimary: 37.5, lengthSecondary: 45.5 },
-  { size: 'L', usNum: '12–14', bust: [39.5, 41.5], waist: [32, 34], hip: [42, 44], lengthPrimary: 38.5, lengthSecondary: 46.5 },
-  { size: 'XL', usNum: '16–18', bust: [43, 45.5], waist: [35.5, 38], hip: [45.5, 48], lengthPrimary: 39.5, lengthSecondary: 47 },
-  { size: '2XL', usNum: '20–22', bust: [47, 49.5], waist: [39.5, 42], hip: [49.5, 52], lengthPrimary: 40.5, lengthSecondary: 47.5 },
-];
-
-const OCCASION_SIZES: SizeRow[] = [
-  { size: 'XS', usNum: '0–2', bust: [32, 33.5], waist: [24.5, 26], hip: [34.5, 36], lengthPrimary: 30, lengthSecondary: 58 },
-  { size: 'S', usNum: '4–6', bust: [34, 35.5], waist: [26.5, 28], hip: [36.5, 38], lengthPrimary: 30.5, lengthSecondary: 58.5 },
-  { size: 'M', usNum: '8–10', bust: [36.5, 38], waist: [29, 30.5], hip: [39, 40.5], lengthPrimary: 31, lengthSecondary: 59 },
-  { size: 'L', usNum: '12–14', bust: [39.5, 41.5], waist: [32, 34], hip: [42, 44], lengthPrimary: 31, lengthSecondary: 59.5 },
-  { size: 'XL', usNum: '16–18', bust: [43, 45], waist: [35.5, 37.5], hip: [45.5, 47.5], lengthPrimary: 31.5, lengthSecondary: 60 },
-];
 
 const IN_TO_CM = 2.54;
 
-function formatNum(val: number): string {
-  return Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, '');
-}
-
-function formatMeasure(inches: number, unit: MeasureUnit): string {
-  if (unit === 'in') return `${formatNum(inches)}"`;
-  const cm = Math.round(inches * IN_TO_CM * 2) / 2;
-  return `${formatNum(cm)} cm`;
-}
-
-function formatRange([min, max]: [number, number], unit: MeasureUnit): string {
-  if (unit === 'in') return `${formatNum(min)}–${formatNum(max)}"`;
-  const minCm = Math.round(min * IN_TO_CM);
-  const maxCm = Math.round(max * IN_TO_CM);
-  return `${minCm}–${maxCm} cm`;
-}
-
-function isOccasionProduct(product: Product): boolean {
+function SilhouetteDiagram() {
   return (
-    product.category === 'event-dress' ||
-    product.collections.includes('event-dress') ||
-    product.subject.toLowerCase().includes('occasion')
+    <svg
+      viewBox="0 0 180 248"
+      className="zc-sg-diagram"
+      role="img"
+      aria-label="Measurement guide points A Bust, B Waist, C Hip, and D Length"
+    >
+      {/* Minimalist dress form / garment outline */}
+      <path
+        d="M72 24 C78 30 102 30 108 24 L132 34 L140 72 L123 76 L118 54 L116 92 C122 114 132 146 138 198 L42 198 C48 146 58 114 64 92 L62 54 L57 76 L40 72 L48 34 Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      {/* Neckline curve */}
+      <path
+        d="M72 24 C81 36 99 36 108 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        opacity="0.65"
+      />
+      {/* A — Bust line */}
+      <line x1="48" y1="68" x2="132" y2="68" stroke="var(--zc-primary)" strokeWidth="1.35" strokeDasharray="3 3" />
+      <circle cx="34" cy="68" r="9" fill="var(--zc-paper)" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <text x="34" y="71.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="var(--zc-primary)">
+        A
+      </text>
+
+      {/* B — Waist line */}
+      <line x1="56" y1="95" x2="124" y2="95" stroke="var(--zc-primary)" strokeWidth="1.35" strokeDasharray="3 3" />
+      <circle cx="34" cy="95" r="9" fill="var(--zc-paper)" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <text x="34" y="98.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="var(--zc-primary)">
+        B
+      </text>
+
+      {/* C — Hip line */}
+      <line x1="46" y1="128" x2="134" y2="128" stroke="var(--zc-primary)" strokeWidth="1.35" strokeDasharray="3 3" />
+      <circle cx="34" cy="128" r="9" fill="var(--zc-paper)" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <text x="34" y="131.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="var(--zc-primary)">
+        C
+      </text>
+
+      {/* D — Length vertical guide */}
+      <line x1="152" y1="30" x2="152" y2="198" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <line x1="147" y1="30" x2="157" y2="30" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <line x1="147" y1="198" x2="157" y2="198" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <circle cx="152" cy="114" r="9" fill="var(--zc-paper)" stroke="var(--zc-primary)" strokeWidth="1.2" />
+      <text x="152" y="117.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="var(--zc-primary)">
+        D
+      </text>
+
+      <text x="90" y="226" textAnchor="middle" fontSize="9.5" letterSpacing="1.6" fill="currentColor" opacity="0.55">
+        US STANDARD PROPORTIONS
+      </text>
+    </svg>
   );
 }
 
-function recommendSize(
-  rows: SizeRow[],
-  bustIn: number | null,
-  waistIn: number | null,
-  hipIn: number | null,
-): { row: SizeRow; between?: string } | null {
-  const inputs: Array<{ val: number; key: 'bust' | 'waist' | 'hip' }> = [];
-  if (bustIn && bustIn > 0) inputs.push({ val: bustIn, key: 'bust' });
-  if (waistIn && waistIn > 0) inputs.push({ val: waistIn, key: 'waist' });
-  if (hipIn && hipIn > 0) inputs.push({ val: hipIn, key: 'hip' });
-  if (inputs.length === 0) return null;
+interface SizeGuidePanelProps {
+  product?: Product;
+  selectedSize?: string;
+  selectedColor?: string;
+  initialCategory?: GuideCategory;
+  onSelectSize?: (size: string) => void;
+  onRequestClose?: () => void;
+}
 
-  // Score each size by largest upward index needed so structured styles aren't too tight
-  let maxMatchedIdx = -1;
-  let minMatchedIdx = rows.length;
-  for (const { val, key } of inputs) {
-    let idx = rows.findIndex((r) => val <= r[key][1]);
-    if (idx === -1) idx = rows.length - 1;
-    if (idx > maxMatchedIdx) maxMatchedIdx = idx;
-    if (idx < minMatchedIdx) minMatchedIdx = idx;
-  }
+export function SizeGuidePanel({
+  product,
+  selectedSize,
+  selectedColor,
+  initialCategory,
+  onSelectSize,
+  onRequestClose,
+}: SizeGuidePanelProps) {
+  const autoCategory = product ? detectGuideCategory(product) : initialCategory ?? 'dresses';
+  const [category, setCategory] = useState<GuideCategory>(autoCategory);
+  const [unit, setUnit] = useState<MeasureUnit>('in');
+  const [finderOpen, setFinderOpen] = useState(false);
+  const [focusedRow, setFocusedRow] = useState<string>(selectedSize || '');
+  const [bustInput, setBustInput] = useState('');
+  const [waistInput, setWaistInput] = useState('');
+  const [hipInput, setHipInput] = useState('');
+  const [fitPref, setFitPref] = useState<FitPreference>('true');
 
-  const chosen = rows[maxMatchedIdx];
-  const between =
-    minMatchedIdx < maxMatchedIdx ? `${rows[minMatchedIdx].size} and ${chosen.size}` : undefined;
-  return { row: chosen, between };
+  useEffect(() => {
+    setCategory(product ? detectGuideCategory(product) : initialCategory ?? 'dresses');
+    setFocusedRow(selectedSize || '');
+  }, [product, initialCategory, selectedSize]);
+
+  const spec = SIZE_GUIDE_SPECS[category];
+  const fitProfile = useMemo(() => (product ? getProductFitProfile(product) : null), [product]);
+
+  const parseToInches = (raw: string): number | null => {
+    const n = Number.parseFloat(raw.trim());
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return unit === 'in' ? n : n / IN_TO_CM;
+  };
+
+  const recommendation = useMemo(
+    () =>
+      recommendSizeForMeasurements(
+        spec.rows,
+        category,
+        parseToInches(bustInput),
+        parseToInches(waistInput),
+        parseToInches(hipInput),
+        fitPref,
+      ),
+    [spec.rows, category, bustInput, waistInput, hipInput, fitPref, unit],
+  );
+
+  const handleUnitChange = (nextUnit: MeasureUnit) => {
+    if (nextUnit === unit) return;
+    const convert = (val: string) => {
+      const n = Number.parseFloat(val.trim());
+      if (!Number.isFinite(n) || n <= 0) return '';
+      const converted = nextUnit === 'cm' ? n * IN_TO_CM : n / IN_TO_CM;
+      return formatMeasureNum(Math.round(converted * 2) / 2);
+    };
+    setBustInput(convert(bustInput));
+    setWaistInput(convert(waistInput));
+    setHipInput(convert(hipInput));
+    setUnit(nextUnit);
+  };
+
+  const availableSizes = useMemo(
+    () => (product ? new Set(product.sizes) : null),
+    [product],
+  );
+
+  const isRowOutOfStock = (size: string) => {
+    if (!product || !selectedColor) return false;
+    const v = product.variants.find((item) => item.color === selectedColor && item.size === size);
+    return v ? v.stock <= 0 : false;
+  };
+
+  const activeHighlight = recommendation?.row.size ?? focusedRow;
+  const canApplyRecommended = Boolean(
+    recommendation &&
+      onSelectSize &&
+      (!availableSizes || availableSizes.has(recommendation.row.size)),
+  );
+
+  const showBustInput = Boolean(spec.columns.bust);
+  const showHipInput = Boolean(spec.columns.hip);
+
+  return (
+    <div className="zc-sg-content">
+      {/* Category Underline Tabs + Unit Segmented Switch */}
+      <div className="zc-sg-toolbar">
+        <div className="zc-sg-tabs" role="tablist" aria-label="Garment sizing category">
+          {GUIDE_CATEGORY_ORDER.map((catId) => {
+            const tab = SIZE_GUIDE_SPECS[catId];
+            const active = category === catId;
+            return (
+              <button
+                key={catId}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`zc-sg-tab ${active ? 'zc-sg-tab--active' : ''}`}
+                onClick={() => setCategory(catId)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="zc-sg-units" role="group" aria-label="Measurement units">
+          <button
+            type="button"
+            className={`zc-sg-unit-btn ${unit === 'in' ? 'zc-sg-unit-btn--active' : ''}`}
+            aria-pressed={unit === 'in'}
+            onClick={() => handleUnitChange('in')}
+          >
+            IN
+          </button>
+          <button
+            type="button"
+            className={`zc-sg-unit-btn ${unit === 'cm' ? 'zc-sg-unit-btn--active' : ''}`}
+            aria-pressed={unit === 'cm'}
+            onClick={() => handleUnitChange('cm')}
+          >
+            CM
+          </button>
+        </div>
+      </div>
+
+      {/* Category Summary + Product Fit Scale (when viewing from PDP) */}
+      <div className="zc-sg-fit-strip">
+        <div className="zc-sg-fit-strip__copy">
+          <p className="zc-sg-fit-strip__sub">{spec.subtitle}</p>
+          <p className="zc-sg-fit-strip__desc">
+            {fitProfile
+              ? `${fitProfile.fabricClean ? `${fitProfile.fabricClean}. ` : ''}${spec.fitSummary}`
+              : spec.fitSummary}
+          </p>
+        </div>
+
+        {fitProfile && (
+          <div className="zc-sg-scale" aria-label={`Fit profile: ${fitProfile.fitLabel}`}>
+            <span className="zc-sg-scale__label">{fitProfile.fitLabel}</span>
+            <div className="zc-sg-scale__track">
+              <span className={`zc-sg-scale__seg ${fitProfile.fitScaleStep === 0 ? 'zc-sg-scale__seg--active' : ''}`} />
+              <span className={`zc-sg-scale__seg ${fitProfile.fitScaleStep === 1 ? 'zc-sg-scale__seg--active' : ''}`} />
+              <span className={`zc-sg-scale__seg ${fitProfile.fitScaleStep === 2 ? 'zc-sg-scale__seg--active' : ''}`} />
+            </div>
+            <div className="zc-sg-scale__ticks">
+              <span>Fitted</span>
+              <span>True to size</span>
+              <span>Relaxed</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Size Finder */}
+      <div className="zc-sg-finder-wrap">
+        <button
+          type="button"
+          className="zc-sg-finder-toggle"
+          aria-expanded={finderOpen}
+          onClick={() => setFinderOpen((prev) => !prev)}
+        >
+          <span>Find your recommended US size</span>
+          <span className="zc-sg-finder-toggle__meta">
+            {recommendation ? `Suggested: ${recommendation.row.size}` : `Enter ${unit.toUpperCase()} measurements`}
+            {finderOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          </span>
+        </button>
+
+        {finderOpen && (
+          <div className="zc-sg-finder-panel">
+            <div className="zc-sg-finder-inputs">
+              {showBustInput && (
+                <label className="zc-sg-input-group">
+                  <span>{spec.columns.bust} ({unit})</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="1"
+                    step="0.5"
+                    className="zc-input zc-input--sm zc-tabular"
+                    placeholder={unit === 'in' ? '37' : '94'}
+                    value={bustInput}
+                    onChange={(e) => setBustInput(e.target.value)}
+                  />
+                </label>
+              )}
+              <label className="zc-sg-input-group">
+                <span>Waist ({unit})</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="1"
+                  step="0.5"
+                  className="zc-input zc-input--sm zc-tabular"
+                  placeholder={unit === 'in' ? '30' : '76'}
+                  value={waistInput}
+                  onChange={(e) => setWaistInput(e.target.value)}
+                />
+              </label>
+              {showHipInput && (
+                <label className="zc-sg-input-group">
+                  <span>Hip ({unit})</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="1"
+                    step="0.5"
+                    className="zc-input zc-input--sm zc-tabular"
+                    placeholder={unit === 'in' ? '40' : '102'}
+                    value={hipInput}
+                    onChange={(e) => setHipInput(e.target.value)}
+                  />
+                </label>
+              )}
+              <div className="zc-sg-input-group">
+                <span>Fit preference</span>
+                <div className="zc-sg-pref-row" role="group" aria-label="Fit preference">
+                  {(['fitted', 'true', 'relaxed'] as FitPreference[]).map((pref) => (
+                    <button
+                      key={pref}
+                      type="button"
+                      className={`zc-sg-pref-btn ${fitPref === pref ? 'zc-sg-pref-btn--active' : ''}`}
+                      onClick={() => setFitPref(pref)}
+                    >
+                      {pref === 'fitted' ? 'Close' : pref === 'true' ? 'Standard' : 'Relaxed'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {recommendation && (
+              <div className="zc-sg-finder-result" role="status" aria-live="polite">
+                <div>
+                  <strong>
+                    Recommended: {recommendation.row.size}
+                  </strong>{' '}
+                  <span className="zc-sg-muted">US {recommendation.row.us}</span>
+                  {recommendation.note && (
+                    <p className="zc-sg-finder-result__note">{recommendation.note}</p>
+                  )}
+                </div>
+
+                <div className="zc-sg-finder-result__actions">
+                  {(bustInput || waistInput || hipInput) && (
+                    <button
+                      type="button"
+                      className="zc-inline-link"
+                      onClick={() => {
+                        setBustInput('');
+                        setWaistInput('');
+                        setHipInput('');
+                      }}
+                    >
+                      Reset
+                    </button>
+                  )}
+                  {onSelectSize && (
+                    canApplyRecommended ? (
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--sm"
+                        onClick={() => {
+                          onSelectSize(recommendation.row.size);
+                          if (onRequestClose) onRequestClose();
+                        }}
+                      >
+                        <Check size={14} /> Apply {recommendation.row.size}
+                        {isRowOutOfStock(recommendation.row.size) ? ' (Out of stock)' : ''}
+                      </button>
+                    ) : (
+                      <span className="zc-sg-muted" style={{ fontSize: '0.8rem' }}>
+                        Not offered on this style
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Primary Size Measurement Chart */}
+      <div className="zc-table-wrap zc-sg-table-wrap">
+        <table className="zc-table zc-sg-table zc-tabular">
+          <thead>
+            <tr>
+              <th className="zc-sg-sticky-col">Size</th>
+              <th>US</th>
+              <th>UK / EU</th>
+              {spec.columns.bust && <th>{spec.columns.bust}</th>}
+              {spec.columns.waist && <th>{spec.columns.waist}</th>}
+              {spec.columns.hip && <th>{spec.columns.hip}</th>}
+              {spec.columns.tertiaryMeasure && <th>{spec.columns.tertiaryMeasure}</th>}
+              <th>{spec.columns.primaryLength}</th>
+              {spec.columns.secondaryLength && <th>{spec.columns.secondaryLength}</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {spec.rows.map((row) => {
+              const isHighlighted = activeHighlight === row.size;
+              const isSelectedOnPdp = Boolean(selectedSize && selectedSize === row.size);
+              const offered = !availableSizes || availableSizes.has(row.size);
+              const soldOut = Boolean(product && offered && isRowOutOfStock(row.size));
+
+              return (
+                <tr
+                  key={row.size}
+                  className={`zc-sg-row ${isHighlighted ? 'zc-sg-row--active' : ''} ${
+                    !offered ? 'zc-sg-row--unavailable' : ''
+                  }`}
+                  onClick={() => {
+                    setFocusedRow(row.size);
+                    if (onSelectSize && offered) {
+                      onSelectSize(row.size);
+                    }
+                  }}
+                  title={onSelectSize && offered ? `Select size ${row.size}` : undefined}
+                >
+                  <td className="zc-sg-sticky-col">
+                    <span className="zc-sg-size-cell">
+                      <strong>{row.size}</strong>
+                      {isSelectedOnPdp && (
+                        <Check size={14} strokeWidth={2.3} className="zc-sg-check" aria-label="Selected" />
+                      )}
+                      {soldOut && <span className="zc-sg-status-note">Out of stock</span>}
+                    </span>
+                  </td>
+                  <td>{row.us}</td>
+                  <td className="zc-sg-muted">{row.ukEu}</td>
+                  {spec.columns.bust && (
+                    <td>{row.bust ? formatMeasureRange(row.bust, unit) : '—'}</td>
+                  )}
+                  {spec.columns.waist && (
+                    <td>{row.waist ? formatMeasureRange(row.waist, unit) : '—'}</td>
+                  )}
+                  {spec.columns.hip && (
+                    <td>{row.hip ? formatMeasureRange(row.hip, unit) : '—'}</td>
+                  )}
+                  {spec.columns.tertiaryMeasure && (
+                    <td>
+                      {typeof row.tertiaryMeasure === 'number'
+                        ? formatSingleMeasure(row.tertiaryMeasure, unit)
+                        : '—'}
+                    </td>
+                  )}
+                  <td>{formatSingleMeasure(row.primaryLength, unit)}</td>
+                  {spec.columns.secondaryLength && (
+                    <td>
+                      {typeof row.secondaryLength === 'number'
+                        ? formatSingleMeasure(row.secondaryLength, unit)
+                        : '—'}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Concise Measurement & Stretch Notes */}
+      <div className="zc-sg-footnotes">
+        <span>{spec.measureNote}</span>
+        <span aria-hidden="true">·</span>
+        <span>Stretch: {spec.stretch}</span>
+        {fitProfile && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>{fitProfile.careSummary}</span>
+          </>
+        )}
+      </div>
+
+      {/* Minimal Measuring Guide with Proportion Sketch */}
+      <div className="zc-sg-measure">
+        <div className="zc-sg-measure__list">
+          <h3 className="zc-sg-measure__heading">How to Measure</h3>
+          <dl className="zc-sg-measure__dl">
+            {MEASURING_STEPS.map((step) => (
+              <div key={step.code} className="zc-sg-measure__item">
+                <dt>
+                  <span className="zc-sg-measure__code">{step.code}</span>
+                  <span>{step.label}</span>
+                </dt>
+                <dd>{step.detail}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+
+        <div className="zc-sg-measure__figure">
+          <SilhouetteDiagram />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface SizeGuideModalProps {
@@ -104,20 +503,6 @@ export function SizeGuideModal({
   onClose,
   onSelectSize,
 }: SizeGuideModalProps) {
-  const defaultTab: GuideCategory = isOccasionProduct(product) ? 'occasion' : 'teacher';
-  const [category, setCategory] = useState<GuideCategory>(defaultTab);
-  const [unit, setUnit] = useState<MeasureUnit>('in');
-  const [focusedRow, setFocusedRow] = useState<string>(selectedSize);
-  const [bustInput, setBustInput] = useState('');
-  const [waistInput, setWaistInput] = useState('');
-  const [hipInput, setHipInput] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    setCategory(isOccasionProduct(product) ? 'occasion' : 'teacher');
-    setFocusedRow(selectedSize);
-  }, [open, product, selectedSize]);
-
   useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
@@ -132,49 +517,7 @@ export function SizeGuideModal({
     };
   }, [open, onClose]);
 
-  const rows = category === 'teacher' ? TEACHER_SIZES : OCCASION_SIZES;
-
-  const parseToInches = (raw: string): number | null => {
-    const n = Number.parseFloat(raw.trim());
-    if (!Number.isFinite(n) || n <= 0) return null;
-    return unit === 'in' ? n : n / IN_TO_CM;
-  };
-
-  const recommendation = useMemo(
-    () =>
-      recommendSize(
-        rows,
-        parseToInches(bustInput),
-        parseToInches(waistInput),
-        parseToInches(hipInput),
-      ),
-    [rows, bustInput, waistInput, hipInput, unit],
-  );
-
-  const handleUnitChange = (nextUnit: MeasureUnit) => {
-    if (nextUnit === unit) return;
-    const convert = (val: string) => {
-      const n = Number.parseFloat(val.trim());
-      if (!Number.isFinite(n) || n <= 0) return '';
-      const converted = nextUnit === 'cm' ? n * IN_TO_CM : n / IN_TO_CM;
-      return formatNum(Math.round(converted * 2) / 2);
-    };
-    setBustInput(convert(bustInput));
-    setWaistInput(convert(waistInput));
-    setHipInput(convert(hipInput));
-    setUnit(nextUnit);
-  };
-
   if (!open) return null;
-
-  const activeHighlight = recommendation?.row.size ?? focusedRow;
-  const availableSizes = new Set(product.sizes);
-  const canApplyRecommended = recommendation && availableSizes.has(recommendation.row.size);
-
-  const isRowOutOfStock = (size: string) => {
-    const v = product.variants.find((item) => item.color === selectedColor && item.size === size);
-    return v ? v.stock <= 0 : false;
-  };
 
   return (
     <div
@@ -188,10 +531,9 @@ export function SizeGuideModal({
         aria-labelledby="zc-size-guide-title"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="zc-sg-header">
           <div>
-            <p className="zc-eyebrow">US Standard Sizing</p>
+            <p className="zc-eyebrow">US Standard Fit</p>
             <h2 id="zc-size-guide-title" className="zc-heading zc-sg-title">
               Size &amp; Fit Guide
             </h2>
@@ -206,234 +548,14 @@ export function SizeGuideModal({
           </button>
         </div>
 
-        {/* Scrollable body */}
         <div className="zc-sg-body">
-          {/* Controls row: Category Tabs + Unit Toggle */}
-          <div className="zc-sg-controls">
-            <div className="zc-sg-tabs" role="tablist" aria-label="Garment category">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={category === 'teacher'}
-                className={`zc-chip ${category === 'teacher' ? 'zc-chip--active' : ''}`}
-                onClick={() => setCategory('teacher')}
-              >
-                Teacher Dresses
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={category === 'occasion'}
-                className={`zc-chip ${category === 'occasion' ? 'zc-chip--active' : ''}`}
-                onClick={() => setCategory('occasion')}
-              >
-                Occasionwear
-              </button>
-            </div>
-
-            <div className="zc-sg-units" role="group" aria-label="Measurement unit">
-              <button
-                type="button"
-                className={`zc-sg-unit-btn ${unit === 'in' ? 'zc-sg-unit-btn--active' : ''}`}
-                aria-pressed={unit === 'in'}
-                onClick={() => handleUnitChange('in')}
-              >
-                IN
-              </button>
-              <button
-                type="button"
-                className={`zc-sg-unit-btn ${unit === 'cm' ? 'zc-sg-unit-btn--active' : ''}`}
-                aria-pressed={unit === 'cm'}
-                onClick={() => handleUnitChange('cm')}
-              >
-                CM
-              </button>
-            </div>
-          </div>
-
-          {/* Product Fit Context */}
-          <div className="zc-sg-fit-note">
-            <Ruler size={16} strokeWidth={1.8} style={{ color: 'var(--zc-primary)', flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <strong>{product.title}:</strong> {product.fit}
-              {product.fabric ? <span style={{ color: 'var(--zc-muted)' }}> — {product.fabric}.</span> : null}
-            </div>
-          </div>
-
-          {/* Interactive Size Finder */}
-          <div className="zc-sg-finder">
-            <div className="zc-sg-finder__head">
-              <span className="zc-label">Find Your Recommended Size ({unit})</span>
-              {(bustInput || waistInput || hipInput) && (
-                <button
-                  type="button"
-                  className="zc-inline-link"
-                  style={{ fontSize: '0.78rem' }}
-                  onClick={() => {
-                    setBustInput('');
-                    setWaistInput('');
-                    setHipInput('');
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-            <div className="zc-sg-finder__grid">
-              <label className="zc-field">
-                <span className="zc-sg-field-label">Bust ({unit})</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="1"
-                  step="0.5"
-                  className="zc-input zc-input--sm"
-                  placeholder={unit === 'in' ? 'e.g. 37' : 'e.g. 94'}
-                  value={bustInput}
-                  onChange={(e) => setBustInput(e.target.value)}
-                />
-              </label>
-              <label className="zc-field">
-                <span className="zc-sg-field-label">Waist ({unit})</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="1"
-                  step="0.5"
-                  className="zc-input zc-input--sm"
-                  placeholder={unit === 'in' ? 'e.g. 30' : 'e.g. 76'}
-                  value={waistInput}
-                  onChange={(e) => setWaistInput(e.target.value)}
-                />
-              </label>
-              <label className="zc-field">
-                <span className="zc-sg-field-label">Hip ({unit})</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="1"
-                  step="0.5"
-                  className="zc-input zc-input--sm"
-                  placeholder={unit === 'in' ? 'e.g. 40' : 'e.g. 102'}
-                  value={hipInput}
-                  onChange={(e) => setHipInput(e.target.value)}
-                />
-              </label>
-            </div>
-
-            {recommendation && (
-              <div className="zc-sg-result" role="status" aria-live="polite">
-                <div>
-                  <strong>Recommended US Size: {recommendation.row.size}</strong>{' '}
-                  <span style={{ color: 'var(--zc-muted)' }}>
-                    (US {recommendation.row.usNum})
-                  </span>
-                  {recommendation.between && (
-                    <span className="zc-sg-result__hint">
-                      Between {recommendation.between} — we suggest sizing up for comfortable movement.
-                    </span>
-                  )}
-                </div>
-                {canApplyRecommended ? (
-                  <button
-                    type="button"
-                    className="zc-btn zc-btn--sm"
-                    onClick={() => {
-                      onSelectSize(recommendation.row.size);
-                      onClose();
-                    }}
-                  >
-                    <Check size={14} /> Select {recommendation.row.size}
-                    {isRowOutOfStock(recommendation.row.size) ? ' (Out of Stock)' : ''}
-                  </button>
-                ) : (
-                  <span style={{ fontSize: '0.78rem', color: 'var(--zc-muted)' }}>
-                    Not offered on this style
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Measurement Chart Table */}
-          <div className="zc-table-wrap zc-sg-table-wrap">
-            <table className="zc-table zc-sg-table">
-              <thead>
-                <tr>
-                  <th>Size</th>
-                  <th>US</th>
-                  <th>Bust</th>
-                  <th>Waist</th>
-                  <th>Hip</th>
-                  <th>{category === 'teacher' ? 'Skater Length' : 'Trouser Inseam'}</th>
-                  <th>{category === 'teacher' ? 'Midi Length' : 'Gown Length'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => {
-                  const isHighlighted = activeHighlight === row.size;
-                  const isSelectedOnPdp = selectedSize === row.size;
-                  const offered = availableSizes.has(row.size);
-                  const soldOut = offered && isRowOutOfStock(row.size);
-                  return (
-                    <tr
-                      key={row.size}
-                      className={`zc-sg-row ${isHighlighted ? 'zc-sg-row--active' : ''}`}
-                      onClick={() => {
-                        setFocusedRow(row.size);
-                        if (offered) {
-                          onSelectSize(row.size);
-                        }
-                      }}
-                      title={offered ? `Click to select size ${row.size}` : undefined}
-                    >
-                      <td>
-                        <span className="zc-sg-size-cell">
-                          <strong>{row.size}</strong>
-                          {isSelectedOnPdp && <span className="zc-sg-badge">Selected</span>}
-                          {!isSelectedOnPdp && soldOut && (
-                            <span className="zc-sg-badge zc-sg-badge--muted">Sold out</span>
-                          )}
-                        </span>
-                      </td>
-                      <td>{row.usNum}</td>
-                      <td>{formatRange(row.bust, unit)}</td>
-                      <td>{formatRange(row.waist, unit)}</td>
-                      <td>{formatRange(row.hip, unit)}</td>
-                      <td>{formatMeasure(row.lengthPrimary, unit)}</td>
-                      <td>{formatMeasure(row.lengthSecondary, unit)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <p className="zc-sg-caption">
-            Click any row to highlight and select that size on the product page. Body measurements reflect standard US women&apos;s sizing; garment lengths are approximate and measured shoulder to hem (or inseam for palazzo trousers).
-          </p>
-
-          {/* How to Measure Guide */}
-          <div className="zc-sg-how">
-            <h3 className="zc-sg-how__title">How to Measure</h3>
-            <div className="zc-sg-how__grid">
-              <div className="zc-sg-how__card">
-                <span className="zc-sg-how__num">01</span>
-                <strong>Bust</strong>
-                <p>Measure around the fullest part of your chest with the tape level across your back and arms relaxed.</p>
-              </div>
-              <div className="zc-sg-how__card">
-                <span className="zc-sg-how__num">02</span>
-                <strong>Waist</strong>
-                <p>Measure around your natural waistline — the narrowest point just above your belly button — without pulling tight.</p>
-              </div>
-              <div className="zc-sg-how__card">
-                <span className="zc-sg-how__num">03</span>
-                <strong>Hip</strong>
-                <p>Stand with feet together and measure around the fullest part of your hips and seat, keeping the tape parallel to the floor.</p>
-              </div>
-            </div>
-          </div>
+          <SizeGuidePanel
+            product={product}
+            selectedSize={selectedSize}
+            selectedColor={selectedColor}
+            onSelectSize={onSelectSize}
+            onRequestClose={onClose}
+          />
         </div>
       </div>
     </div>

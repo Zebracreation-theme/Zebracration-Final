@@ -81,14 +81,15 @@ export function StyleHubView({
               className="zc-aesthetic-tile"
               onClick={() => onNavigate({ name: 'collection', handle: cat.slug })}
             >
-              {cat.imageUrl && (
-                <img
-                  src={cat.imageUrl}
-                  alt={cat.imageAlt || cat.name}
-                  className="zc-aesthetic-tile__img"
-                  loading="lazy"
-                />
-              )}
+              {cat.imageUrl &&
+                ((cat.productCount ?? 0) > 0 || !cat.imageUrl.includes('/media/product_')) && (
+                  <img
+                    src={cat.imageUrl}
+                    alt={cat.imageAlt || cat.name}
+                    className="zc-aesthetic-tile__img"
+                    loading="lazy"
+                  />
+                )}
               <div className="zc-aesthetic-tile__body">
                 <div className="zc-aesthetic-tile__head">
                   <h2>{cat.name}</h2>
@@ -128,9 +129,10 @@ export function StyleHubView({
                   className={`zc-season-card ${isCurrent ? 'zc-season-card--current' : ''}`}
                   onClick={() => onNavigate({ name: 'collection', handle: season.slug })}
                 >
-                  {season.imageUrl && (
-                    <img src={season.imageUrl} alt={season.imageAlt || season.name} loading="lazy" />
-                  )}
+                  {season.imageUrl &&
+                    ((season.productCount ?? 0) > 0 || !season.imageUrl.includes('/media/product_')) && (
+                      <img src={season.imageUrl} alt={season.imageAlt || season.name} loading="lazy" />
+                    )}
                   <div className="zc-season-card__body">
                     <div className="zc-season-card__meta">
                       <span>{season.name}</span>

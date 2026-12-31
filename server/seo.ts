@@ -118,6 +118,7 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
     { loc: `${baseUrl}/collections/all`, lastmod: today, priority: '0.9', changefreq: 'daily' },
     { loc: `${baseUrl}/collections/styles`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
     { loc: `${baseUrl}/collections/back-to-school`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${baseUrl}/size-guide`, lastmod: today, priority: '0.6', changefreq: 'monthly' },
     { loc: `${baseUrl}/contact`, lastmod: today, priority: '0.5', changefreq: 'monthly' },
     { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
     { loc: `${baseUrl}/policies/refund-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
@@ -202,6 +203,15 @@ export function injectSeoIntoHtml(
   ) {
     robots = 'noindex, nofollow';
     title = 'Zebra Creation — Secure Storefront';
+  } else if (pathname === '/size-guide' || pathname === '/size-guide/') {
+    title = 'Size & Fit Guide — US Standard Sizing (XS–2XL) | Zebra Creation';
+    description =
+      'Complete US women’s apparel sizing charts for dresses, tops, leggings, skater skirts, and occasionwear in inches and centimeters, with UK/EU equivalents.';
+    canonical = `${baseUrl}/size-guide`;
+    initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+      <h1>Size &amp; Fit Guide</h1>
+      <p>${escapeHtml(description)}</p>
+    </main>`;
   } else if (productMatch) {
     const slug = decodeURIComponent(productMatch[1]);
     const dbProduct = publishedProducts.find((p) => p.slug === slug);

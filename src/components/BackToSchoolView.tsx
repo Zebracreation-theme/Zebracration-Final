@@ -116,6 +116,24 @@ export function BackToSchoolView({
     });
   }, [educatorProducts, selectedGarment, selectedRole, selectedDesign]);
 
+  const garmentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of BTS_CLOTHING_CATEGORIES) {
+      const count = educatorProducts.filter((p) => {
+        const dept = (p.department ?? '').toLowerCase();
+        const type = (p.productType ?? '').toLowerCase();
+        if (item.key === 'teacher-dresses') return dept === 'dresses';
+        if (item.key === 'teacher-tops') return dept === 'tops' && !type.includes('sweatshirt');
+        if (item.key === 'teacher-sweatshirts') return type.includes('sweatshirt') || type.includes('crewneck');
+        if (item.key === 'teacher-skirts') return dept === 'bottoms' || type.includes('skirt');
+        if (item.key === 'teacher-leggings') return dept === 'leggings';
+        return false;
+      }).length;
+      counts.set(item.key, count);
+    }
+    return counts;
+  }, [educatorProducts]);
+
   const hasActiveFilter = Boolean(selectedGarment || selectedRole || selectedDesign);
 
   return (
@@ -158,22 +176,24 @@ export function BackToSchoolView({
               </button>
             )}
           </div>
-          <div className="zc-bts-garment-grid">
+          <div className="zc-bts-tag-grid">
             {BTS_CLOTHING_CATEGORIES.map((item) => {
               const active = selectedGarment === item.key;
+              const count = garmentCounts.get(item.key) ?? 0;
               return (
                 <button
                   key={item.key}
                   type="button"
-                  className={`zc-bts-garment-card ${active ? 'zc-bts-garment-card--active' : ''}`}
+                  className={`zc-filter-opt ${active ? 'zc-filter-opt--active' : ''}`}
                   onClick={() => setSelectedGarment(active ? '' : item.key)}
                   aria-pressed={active}
                 >
-                  <img src={item.image} alt={item.label} loading="lazy" />
-                  <div>
-                    <h3>{item.label}</h3>
-                    <p>{item.description}</p>
-                  </div>
+                  {item.label}
+                  {educatorProducts.length > 0 && (
+                    <span className="zc-tabular" style={{ opacity: 0.72, marginLeft: 6 }}>
+                      ({count})
+                    </span>
+                  )}
                 </button>
               );
             })}
