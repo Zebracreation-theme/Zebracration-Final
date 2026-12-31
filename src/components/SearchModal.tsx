@@ -48,7 +48,7 @@ export function SearchModal({ open, products, onClose, onSelectProduct }: Search
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search dresses, subjects (Math, Science, English...), or occasionwear"
+            placeholder="Search skater dresses, skater skirts, leggings, subjects, or occasionwear"
             style={{
               flex: 1,
               border: 0,
@@ -70,8 +70,8 @@ export function SearchModal({ open, products, onClose, onSelectProduct }: Search
 
           {results.length === 0 ? (
             <p style={{ color: 'var(--zc-muted)', margin: '20px 0' }}>
-              No matching styles found. Try searching for &ldquo;Science&rdquo;, &ldquo;Math&rdquo;,
-              or &ldquo;Palazzo&rdquo;.
+              No matching styles found. Try searching for &ldquo;Skater&rdquo;, &ldquo;Leggings&rdquo;,
+              &ldquo;Science&rdquo;, or &ldquo;Palazzo&rdquo;.
             </p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

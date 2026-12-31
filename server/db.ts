@@ -4,10 +4,12 @@ import { createClient, type PostgrestError, type SupabaseClient } from '@supabas
 import { createInitialSeedState } from './seedData.ts';
 import type {
   DbAdmin,
+  DbBtsMatrixItem,
   DbCategory,
   DbContactMessage,
   DbCustomer,
   DbDiscountRule,
+  DbHomeContent,
   DbInventory,
   DbNewsletterSubscriber,
   DbOrder,
@@ -154,15 +156,27 @@ async function ensureLocalState(): Promise<LocalStoreState> {
   try {
     const raw = await fs.readFile(DATA_FILE, 'utf8');
     const parsed = JSON.parse(raw) as LocalStoreState;
+    const seed = createInitialSeedState();
     stateCache = {
-      ...createInitialSeedState(),
+      ...seed,
       ...parsed,
+      categories: Array.isArray(parsed.categories) ? parsed.categories : seed.categories,
+      products: Array.isArray(parsed.products) ? parsed.products : seed.products,
+      product_images: Array.isArray(parsed.product_images) ? parsed.product_images : seed.product_images,
+      product_variants: Array.isArray(parsed.product_variants) ? parsed.product_variants : seed.product_variants,
+      inventory: Array.isArray(parsed.inventory) ? parsed.inventory : seed.inventory,
       store_settings: {
-        ...createInitialSeedState().store_settings,
+        ...seed.store_settings,
         ...(parsed.store_settings ?? {}),
+        regional_calendars: Array.isArray(parsed.store_settings?.regional_calendars)
+          ? parsed.store_settings.regional_calendars
+          : seed.store_settings.regional_calendars,
+        active_season_region: parsed.store_settings?.active_season_region ?? seed.store_settings.active_season_region,
       },
       product_reviews: Array.isArray(parsed.product_reviews) ? parsed.product_reviews : [],
       promo_codes: Array.isArray(parsed.promo_codes) ? parsed.promo_codes : [],
+      bts_matrix: Array.isArray(parsed.bts_matrix) && parsed.bts_matrix.length > 0 ? parsed.bts_matrix : seed.bts_matrix,
+      home_content: parsed.home_content ? { ...seed.home_content!, ...parsed.home_content } : seed.home_content,
     };
     return stateCache;
   } catch {
@@ -1380,4 +1394,31 @@ export async function uploadMediaAsset(params: {
   return { url: `/media/uploads/${uniqueName}`, storage: 'local' };
 }
 
+export async function saveHomeContent(content: DbHomeContent): Promise<DbHomeContent> {
+  if (isSupabaseConfigured()) {
+    // Store in local state cache fallback until a dedicated Supabase table migration is applied
+    return withStoreLock((state) => {
+      state.home_content = content;
+      return content;
+    });
+  }
+  return withStoreLock((state) => {
+    state.home_content = content;
+    return content;
+  });
+}
 
+export async function updateBtsMatrixItem(
+  code: string,
+  patch: Partial<DbBtsMatrixItem>,
+): Promise<DbBtsMatrixItem | null> {
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.bts_matrix)) {
+      state.bts_matrix = createInitialSeedState().bts_matrix ?? [];
+    }
+    const idx = state.bts_matrix.findIndex((i) => i.code.toUpperCase() === code.toUpperCase());
+    if (idx < 0) return null;
+    state.bts_matrix[idx] = { ...state.bts_matrix[idx], ...patch, code: state.bts_matrix[idx].code };
+    return state.bts_matrix[idx];
+  });
+}

@@ -1,41 +1,66 @@
 import { escapeHtml, escapeXml, sanitizeOriginParts } from './security.ts';
 import { hydrateCategory, hydrateProduct } from './pricing.ts';
+import {
+  computeRealProductSales,
+  getProductsForCollection,
+  isCollectionActiveNow,
+  isCollectionIndexable,
+  isCustomerFacingProduct,
+} from './taxonomy.ts';
 import type { LocalStoreState } from './types.ts';
 
-const HOME_SEO_TITLE = 'Teacher Dresses, Skirts & Leggings | Zebra Creation';
+const HOME_SEO_TITLE = 'Women’s Fashion, Dresses, Skirts & Educator Styles | Zebra Creation';
 const HOME_SEO_DESCRIPTION =
-  'Shop retro-inspired teacher dresses, skater skirts, leggings & sweatshirts for Math, Science, English, Art & History teachers. Plus premium palazzo & evening dresses.';
+  'Shop print-on-demand women’s dresses, tops, leggings, skater skirts, curated aesthetics & US Back to School teacher clothing. Sizes XS–2XL, USD pricing, USA shipping.';
 
 const HOME_FAQ_SCHEMA = [
   {
-    question: 'What sizes do teacher dresses come in?',
+    question: 'What sizes do your dresses, tops, leggings, and skirts come in?',
     answer:
-      'Teacher apparel at Zebra Creation runs XS–2XL. Premium dress styles may vary — check the individual product size chart.',
+      'Our skater dresses, t-shirt dresses, skater skirts, leggings, flare leggings, sweatshirts, long-sleeves, and ribbed tanks are offered primarily in XS–2XL. Check each product page size chart for exact garment measurements.',
   },
   {
-    question: 'Do you have science teacher dresses?',
+    question: 'How are the prints applied?',
     answer:
-      'Yes — science teacher styles include the Botanical Science Skater Dress, Chemistry molecule prints, Astronomy constellations, and vintage herbarium silhouettes.',
+      'Skater dresses, skater skirts, leggings, and flare leggings use vibrant edge-to-edge all-over sublimation printing. T-shirt dresses, crewneck sweatshirts, long-sleeve shirts, and tank tops feature crisp graphic and line-art prints.',
   },
   {
-    question: 'Do you ship teacher clothing across the USA?',
+    question: 'Do you ship across the United States?',
     answer:
-      'Yes — we ship across the United States in USD ($). Shipping costs and free US shipping eligibility are calculated at checkout.',
+      'Yes — Zebra Creation ships across the United States in USD ($). Shipping rates and free US shipping thresholds are calculated automatically at checkout.',
   },
   {
-    question: 'Are your prints subject-specific?',
+    question: 'How do I care for printed dresses, skirts, and leggings?',
     answer:
-      'Yes. Vintage-inspired, retro prints for Math, Science, English, Art, History, Geography, Chemistry, Astronomy, Drama, Computer Science and Elementary classroom themes.',
+      'Turn garments inside out and machine wash cold on a gentle cycle. Tumble dry low or hang dry to keep colors vibrant wash after wash.',
   },
   {
-    question: 'What is the premium dress collection?',
+    question: 'Are items made to order?',
     answer:
-      'Our premium dress collection includes wide-leg palazzo co-ord sets, chiffon asymmetric tops, pleated evening sets, and formal gowns.',
+      'Yes — each piece is printed and finished after you place your order to reduce overproduction waste while keeping colors bright and crisp.',
   },
   {
     question: 'What is the return policy?',
     answer:
-      'Unused items in original condition may be returned or exchanged within our refund policy window for unworn, unwashed items.',
+      'Unused items in original condition may be returned or exchanged. See our Refund Policy for full return, exchange, and cancellation terms.',
+  },
+];
+
+const BTS_FAQS = [
+  {
+    question: 'Which styles are included in the Back to School teacher edit?',
+    answer:
+      'Our educator collection features comfortable T-Shirt Dresses, Skater Dresses, Crewneck Sweatshirts, Long-Sleeve Shirts, Skater Skirts, and everyday Leggings designed for movement in the classroom.',
+  },
+  {
+    question: 'Can I shop by grade level or teaching subject?',
+    answer:
+      'Yes — use the Shop by Teacher Role selector on this page to browse pieces suited for Preschool, Kindergarten, Elementary, Middle School, High School, Art, English, History, STEM, Librarians, and K-12 staff.',
+  },
+  {
+    question: 'What sizes are available?',
+    answer:
+      'Most styles are available in XS–2XL with relaxed, classroom-friendly fits. Check the size chart on any product page for exact garment measurements.',
   },
 ];
 
@@ -78,28 +103,39 @@ export function buildRobotsTxt(reqHost?: string, proto?: string): string {
 
 export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?: string): string {
   const baseUrl = resolveBaseUrl(reqHost, proto);
+  const now = new Date();
+  const activeRegion = state.store_settings.active_season_region || 'US';
+
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
   const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
-  const publishedProducts = state.products.filter(
-    (p) => p.status === 'published' && (!p.category_id || publishedCategoryIds.has(p.category_id)),
+  const publishedProducts = state.products.filter((p) =>
+    isCustomerFacingProduct(p, publishedCategoryIds),
   );
-  const today = new Date().toISOString().slice(0, 10);
+  const today = now.toISOString().slice(0, 10);
 
   const entries: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
     { loc: `${baseUrl}/`, lastmod: today, priority: '1.0', changefreq: 'daily' },
     { loc: `${baseUrl}/collections/all`, lastmod: today, priority: '0.9', changefreq: 'daily' },
+    { loc: `${baseUrl}/collections/styles`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${baseUrl}/collections/back-to-school`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
     { loc: `${baseUrl}/contact`, lastmod: today, priority: '0.5', changefreq: 'monthly' },
     { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
     { loc: `${baseUrl}/policies/refund-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
     { loc: `${baseUrl}/policies/privacy-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
   ];
 
+  const seenSlugs = new Set(['all', 'styles', 'back-to-school']);
+
   for (const cat of publishedCategories) {
+    if (seenSlugs.has(cat.slug)) continue;
+    const matchedCount = getProductsForCollection(cat, publishedProducts, state.categories).length;
+    if (!isCollectionIndexable(cat, matchedCount, now, activeRegion)) continue;
+    seenSlugs.add(cat.slug);
     entries.push({
       loc: `${baseUrl}/collections/${encodeURIComponent(cat.slug)}`,
       lastmod: (cat.updated_at || today).slice(0, 10),
-      priority: '0.8',
-      changefreq: 'weekly',
+      priority: cat.kind === 'department' ? '0.9' : '0.8',
+      changefreq: cat.kind === 'campaign' ? 'weekly' : 'weekly',
     });
   }
 
@@ -137,11 +173,15 @@ export function injectSeoIntoHtml(
   proto?: string,
 ): string {
   const baseUrl = resolveBaseUrl(reqHost, proto);
+  const now = new Date();
+  const activeRegion = state.store_settings.active_season_region || 'US';
+
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
   const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
-  const publishedProducts = state.products.filter(
-    (p) => p.status === 'published' && (!p.category_id || publishedCategoryIds.has(p.category_id)),
+  const publishedProducts = state.products.filter((p) =>
+    isCustomerFacingProduct(p, publishedCategoryIds),
   );
+  const { salesByProductId } = computeRealProductSales(state.orders, state.order_items);
 
   let title = HOME_SEO_TITLE;
   let description = HOME_SEO_DESCRIPTION;
@@ -173,8 +213,18 @@ export function injectSeoIntoHtml(
         state.inventory,
         state.discount_rules,
         state.categories,
+        salesByProductId,
       );
-      const cat = publishedCategories.find((c) => c.id === dbProduct.category_id);
+      const primaryCat = publishedCategories.find((c) => c.id === dbProduct.category_id);
+      const parentCat =
+        primaryCat?.parent_id
+          ? publishedCategories.find((c) => c.id === primaryCat.parent_id)
+          : dbProduct.department
+            ? publishedCategories.find(
+                (c) => c.kind === 'department' && c.slug === dbProduct.department,
+              )
+            : undefined;
+
       title = hydrated.seoTitle;
       description = hydrated.metaDescription;
       canonical = `${baseUrl}/products/${encodeURIComponent(hydrated.handle)}`;
@@ -185,6 +235,7 @@ export function injectSeoIntoHtml(
           ? 'https://schema.org/InStock'
           : 'https://schema.org/OutOfStock';
 
+      const activeVariants = hydrated.variants.filter((v) => v.isActive);
       const productReviews = (state.product_reviews ?? []).filter(
         (r) => r.product_id === hydrated.id,
       );
@@ -195,122 +246,291 @@ export function injectSeoIntoHtml(
             ) / 10
           : null;
 
-      const productSchema: Record<string, unknown> = {
-        '@context': 'https://schema.org',
-        '@type': 'Product',
-        name: hydrated.title,
-        sku: hydrated.sku,
-        image: hydrated.images.map((i) => (i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`)),
-        description: hydrated.description,
-        brand: { '@type': 'Brand', name: 'Zebra Creation' },
-        category: cat?.name ?? hydrated.subject,
-        url: canonical,
-        offers: {
-          '@type': 'Offer',
+      if (activeVariants.length > 1) {
+        const groupSchema: Record<string, unknown> = {
+          '@context': 'https://schema.org',
+          '@type': 'ProductGroup',
+          productGroupID: hydrated.sku,
+          name: hydrated.title,
+          description: hydrated.description,
           url: canonical,
-          priceCurrency: 'USD',
-          price: hydrated.price.toFixed(2),
-          availability,
-          itemCondition: 'https://schema.org/NewCondition',
-          shippingDetails: {
-            '@type': 'OfferShippingDetails',
-            shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'US' },
-          },
-        },
-        hasVariant: hydrated.variants
-          .filter((v) => v.isActive)
-          .map((v) => ({
+          brand: { '@type': 'Brand', name: 'Zebra Creation' },
+          category: primaryCat?.name ?? hydrated.department ?? hydrated.subject,
+          variesBy: ['https://schema.org/size', 'https://schema.org/color'],
+          image: hydrated.images.map((i) =>
+            i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`,
+          ),
+          hasVariant: activeVariants.map((v) => ({
             '@type': 'Product',
-            name: `${hydrated.title} - ${v.color} / ${v.size}`,
+            name: `${hydrated.title} — ${v.color} / ${v.size}`,
             sku: v.sku,
+            color: v.color,
+            size: v.size,
+            image: ogImage,
             offers: {
               '@type': 'Offer',
+              url: canonical,
               priceCurrency: 'USD',
               price: (v.salePrice ?? v.regularPrice).toFixed(2),
               availability:
                 v.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-              url: canonical,
+              itemCondition: 'https://schema.org/NewCondition',
+              shippingDetails: {
+                '@type': 'OfferShippingDetails',
+                shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'US' },
+              },
             },
           })),
-      };
-
-      if (avgRating !== null && productReviews.length > 0) {
-        productSchema.aggregateRating = {
-          '@type': 'AggregateRating',
-          ratingValue: avgRating,
-          reviewCount: productReviews.length,
         };
+        if (avgRating !== null && productReviews.length > 0) {
+          groupSchema.aggregateRating = {
+            '@type': 'AggregateRating',
+            ratingValue: avgRating,
+            reviewCount: productReviews.length,
+          };
+        }
+        jsonLdBlocks.push(groupSchema);
+      } else {
+        const productSchema: Record<string, unknown> = {
+          '@context': 'https://schema.org',
+          '@type': 'Product',
+          name: hydrated.title,
+          sku: hydrated.sku,
+          image: hydrated.images.map((i) =>
+            i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`,
+          ),
+          description: hydrated.description,
+          brand: { '@type': 'Brand', name: 'Zebra Creation' },
+          category: primaryCat?.name ?? hydrated.department ?? hydrated.subject,
+          url: canonical,
+          offers: {
+            '@type': 'Offer',
+            url: canonical,
+            priceCurrency: 'USD',
+            price: hydrated.price.toFixed(2),
+            availability,
+            itemCondition: 'https://schema.org/NewCondition',
+            shippingDetails: {
+              '@type': 'OfferShippingDetails',
+              shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'US' },
+            },
+          },
+        };
+        if (avgRating !== null && productReviews.length > 0) {
+          productSchema.aggregateRating = {
+            '@type': 'AggregateRating',
+            ratingValue: avgRating,
+            reviewCount: productReviews.length,
+          };
+        }
+        jsonLdBlocks.push(productSchema);
       }
 
-      jsonLdBlocks.push(productSchema);
+      const breadcrumbItems: Array<{ '@type': string; position: number; name: string; item: string }> = [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+      ];
+      if (parentCat && parentCat.id !== primaryCat?.id) {
+        breadcrumbItems.push({
+          '@type': 'ListItem',
+          position: breadcrumbItems.length + 1,
+          name: parentCat.name,
+          item: `${baseUrl}/collections/${encodeURIComponent(parentCat.slug)}`,
+        });
+      }
+      if (primaryCat) {
+        breadcrumbItems.push({
+          '@type': 'ListItem',
+          position: breadcrumbItems.length + 1,
+          name: primaryCat.name,
+          item: `${baseUrl}/collections/${encodeURIComponent(primaryCat.slug)}`,
+        });
+      }
+      breadcrumbItems.push({
+        '@type': 'ListItem',
+        position: breadcrumbItems.length + 1,
+        name: hydrated.title,
+        item: canonical,
+      });
 
       jsonLdBlocks.push({
         '@context': 'https://schema.org',
         '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
-          ...(cat
-            ? [
-                {
-                  '@type': 'ListItem',
-                  position: 2,
-                  name: cat.name,
-                  item: `${baseUrl}/collections/${encodeURIComponent(cat.slug)}`,
-                },
-              ]
-            : []),
-          {
-            '@type': 'ListItem',
-            position: cat ? 3 : 2,
-            name: hydrated.title,
-            item: canonical,
-          },
-        ],
+        itemListElement: breadcrumbItems,
       });
 
       initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
         <h1>${escapeHtml(hydrated.title)}</h1>
         <p>${escapeHtml(hydrated.description)}</p>
-        <p>Price: $${hydrated.price.toFixed(2)} USD — ${hydrated.totalStock > 0 ? `Only ${hydrated.totalStock} items remaining` : 'Out of stock'}</p>
+        <p>Price: $${hydrated.price.toFixed(2)} USD — ${hydrated.totalStock > 0 ? 'In stock & made to order' : 'Out of stock'}</p>
         <img src="${escapeHtml(hydrated.image)}" alt="${escapeHtml(hydrated.imageAlt)}" />
       </main>`;
+    } else {
+      robots = 'noindex, follow';
+      title = 'Product Not Found | Zebra Creation';
     }
   } else if (collectionMatch) {
     const slug = decodeURIComponent(collectionMatch[1]);
     if (slug === 'all') {
-      title = 'All Styles | Teacher Dresses, Skirts & Occasionwear | Zebra Creation';
+      title = 'All Women’s Fashion & Teacher Styles | Zebra Creation';
       description =
-        'Shop all subject-themed teacher dresses, skirts, leggings, sweatshirts, and premium palazzo & evening dresses at Zebra Creation. Sizes XS–2XL with fast US shipping.';
+        'Browse all verified dresses, tops, leggings, skater skirts, seasonal collections, and Back to School teacher clothing in sizes XS–2XL.';
       canonical = `${baseUrl}/collections/all`;
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: 'All Styles',
+        description,
+        url: canonical,
+      });
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+          { '@type': 'ListItem', position: 2, name: 'All Styles', item: canonical },
+        ],
+      });
+    } else if (slug === 'styles') {
+      title = 'Shop by Style — Curated Aesthetics & Seasonal Edits | Zebra Creation';
+      description =
+        'Explore cross-department fashion aesthetics including Dark Academia, Cottagecore, Coquette, Celestial, Gothic, Boho, Preppy, Vintage & Retro, Y2K, and dynamic seasonal edits.';
+      canonical = `${baseUrl}/collections/styles`;
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: 'Shop by Style',
+        description,
+        url: canonical,
+      });
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+          { '@type': 'ListItem', position: 2, name: 'Shop by Style', item: canonical },
+        ],
+      });
+      initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        <h1>Shop by Style</h1>
+        <p>${escapeHtml(description)}</p>
+      </main>`;
+    } else if (slug === 'back-to-school') {
+      title = 'Back to School Teacher Clothing & Classroom Outfits | Zebra Creation';
+      description =
+        'Shop comfortable, classroom-appropriate clothing for American teachers, librarians, and K-12 staff. Browse by role, garment silhouette, and Back to School design collections.';
+      canonical = `${baseUrl}/collections/back-to-school`;
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: 'Back to School Teacher Edit',
+        description,
+        url: canonical,
+      });
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+          { '@type': 'ListItem', position: 2, name: 'Back to School', item: canonical },
+        ],
+      });
+      jsonLdBlocks.push({
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: BTS_FAQS.map((faq) => ({
+          '@type': 'Question',
+          name: faq.question,
+          acceptedAnswer: { '@type': 'Answer', text: faq.answer },
+        })),
+      });
+      initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        <h1>Back to School — Teacher Clothing &amp; Classroom Edit</h1>
+        <p>${escapeHtml(description)}</p>
+      </main>`;
     } else {
-      const dbCat = publishedCategories.find((c) => c.slug === slug);
+      const dbCat = state.categories.find((c) => c.slug === slug);
       if (dbCat) {
-        const hydrated = hydrateCategory(dbCat, publishedProducts);
+        const hydrated = hydrateCategory(
+          dbCat,
+          publishedProducts,
+          state.categories,
+          now,
+          activeRegion,
+        );
         title = hydrated.seoTitle;
         description = hydrated.metaDescription;
         canonical = `${baseUrl}/collections/${encodeURIComponent(hydrated.slug)}`;
         if (hydrated.imageUrl) {
-          ogImage = hydrated.imageUrl.startsWith('http') ? hydrated.imageUrl : `${baseUrl}${hydrated.imageUrl}`;
+          ogImage = hydrated.imageUrl.startsWith('http')
+            ? hydrated.imageUrl
+            : `${baseUrl}${hydrated.imageUrl}`;
         }
+
+        // Strict indexability rule: prevent indexing empty, thin, draft, or inactive collections
+        const activeNow = isCollectionActiveNow(dbCat, now, activeRegion);
+        if (!hydrated.effectiveIndexable || !activeNow) {
+          robots = 'noindex, follow';
+        }
+
+        const breadcrumbs: Array<{ '@type': string; position: number; name: string; item: string }> = [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+        ];
+        if (dbCat.parent_id) {
+          const parent = state.categories.find((c) => c.id === dbCat.parent_id);
+          if (parent) {
+            breadcrumbs.push({
+              '@type': 'ListItem',
+              position: breadcrumbs.length + 1,
+              name: parent.name,
+              item: `${baseUrl}/collections/${encodeURIComponent(parent.slug)}`,
+            });
+          }
+        } else if (dbCat.kind === 'style' || dbCat.kind === 'season' || dbCat.kind === 'campaign') {
+          breadcrumbs.push({
+            '@type': 'ListItem',
+            position: breadcrumbs.length + 1,
+            name: 'Shop by Style',
+            item: `${baseUrl}/collections/styles`,
+          });
+        }
+        breadcrumbs.push({
+          '@type': 'ListItem',
+          position: breadcrumbs.length + 1,
+          name: hydrated.name,
+          item: canonical,
+        });
+
         jsonLdBlocks.push({
           '@context': 'https://schema.org',
           '@type': 'CollectionPage',
-          name: hydrated.name,
+          name: hydrated.h1Heading || hydrated.name,
           description: hydrated.description,
           url: canonical,
         });
         jsonLdBlocks.push({
           '@context': 'https://schema.org',
           '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
-            { '@type': 'ListItem', position: 2, name: hydrated.name, item: canonical },
-          ],
+          itemListElement: breadcrumbs,
         });
+        if (hydrated.faqs && hydrated.faqs.length > 0) {
+          jsonLdBlocks.push({
+            '@context': 'https://schema.org',
+            '@type': 'FAQPage',
+            mainEntity: hydrated.faqs.map((faq) => ({
+              '@type': 'Question',
+              name: faq.question,
+              acceptedAnswer: { '@type': 'Answer', text: faq.answer },
+            })),
+          });
+        }
+
         initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
-          <h1>${escapeHtml(hydrated.name)}</h1>
+          <h1>${escapeHtml(hydrated.h1Heading || hydrated.name)}</h1>
           <p>${escapeHtml(hydrated.description)}</p>
         </main>`;
+      } else {
+        robots = 'noindex, follow';
+        title = 'Collection Not Found | Zebra Creation';
       }
     }
   } else {
@@ -350,10 +570,7 @@ export function injectSeoIntoHtml(
       mainEntity: HOME_FAQ_SCHEMA.map((faq) => ({
         '@type': 'Question',
         name: faq.question,
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: faq.answer,
-        },
+        acceptedAnswer: { '@type': 'Answer', text: faq.answer },
       })),
     });
   }

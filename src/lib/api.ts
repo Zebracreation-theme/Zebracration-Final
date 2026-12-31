@@ -2,6 +2,7 @@ import type {
   AdminCustomerRecord,
   AdminOverview,
   AdminReviewRecord,
+  BtsMatrixItem,
   CategoryRecord,
   CheckoutQuote,
   ContactMessageRecord,
@@ -9,6 +10,7 @@ import type {
   CustomerUser,
   DiscountRule,
   FitFeedback,
+  HomeContent,
   NewsletterSubscriberRecord,
   OrderRecord,
   OrderStatus,
@@ -19,6 +21,7 @@ import type {
   ProductReviewSummary,
   ProductStatus,
   PromoCode,
+  RegionalSeasonCalendar,
   StoreSettings,
 } from '../types/store';
 
@@ -75,6 +78,15 @@ async function apiFetch<T>(
 export interface CatalogResponse {
   products: Product[];
   categories: CategoryRecord[];
+  homeContent?: HomeContent;
+  btsMatrix?: BtsMatrixItem[];
+  hasOrderSalesData?: boolean;
+  currentSeason?: 'spring' | 'summer' | 'fall' | 'winter';
+  activeSeasonRegion?: string;
+  regionalCalendars?: RegionalSeasonCalendar[];
+  storageMode?: 'supabase' | 'local';
+  databaseConnected?: boolean;
+  excludedDemoCount?: number;
   settings: {
     storeName: string;
     currency: 'USD';
@@ -249,7 +261,17 @@ export const adminApi = {
     }),
   me: () => apiFetch<{ admin: { email: string; name: string } }>('/api/auth/me', {}, 'admin'),
   getOverview: () => apiFetch<AdminOverview>('/api/admin/overview', {}, 'admin'),
-  getProducts: () => apiFetch<{ products: Product[] }>('/api/admin/products', {}, 'admin'),
+  getProducts: () =>
+    apiFetch<{
+      products: Product[];
+      storageMode?: 'supabase' | 'local';
+      databaseConnected?: boolean;
+      demoSummary?: {
+        explicitDemoCount: number;
+        unflaggedSeedMatchCount: number;
+        genuineProductCount: number;
+      };
+    }>('/api/admin/products', {}, 'admin'),
   saveProduct: (payload: Record<string, unknown>) =>
     apiFetch<{ id: string; slug: string; status: ProductStatus }>(
       '/api/admin/products',
@@ -378,6 +400,26 @@ export const adminApi = {
     apiFetch<{ ok: boolean }>(
       '/api/admin/settings',
       { method: 'PUT', body: JSON.stringify(payload) },
+      'admin',
+    ),
+  saveHomeContent: (payload: HomeContent) =>
+    apiFetch<{ ok: boolean; homeContent: HomeContent; updatedAt: string }>(
+      '/api/admin/home-content',
+      { method: 'PUT', body: JSON.stringify(payload) },
+      'admin',
+    ),
+  updateBtsMatrixItem: (
+    code: string,
+    patch: Partial<
+      Pick<
+        BtsMatrixItem,
+        'designStatus' | 'availabilityStatus' | 'launchPriority' | 'provider' | 'printMethod' | 'mappedProductSlug' | 'notes'
+      >
+    >,
+  ) =>
+    apiFetch<{ ok: boolean; item: BtsMatrixItem }>(
+      `/api/admin/bts-matrix/${encodeURIComponent(code)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
       'admin',
     ),
 };

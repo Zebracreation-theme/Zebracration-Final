@@ -19,6 +19,12 @@ import type {
   DbStoreSettings,
   LocalStoreState,
 } from './types.ts';
+import {
+  getProductsForCollection,
+  isCollectionActiveNow,
+  isCollectionIndexable,
+  isCustomerFacingProduct,
+} from './taxonomy.ts';
 
 function roundMoney(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
@@ -127,6 +133,7 @@ export function hydrateProduct(
   inventory: DbInventory[],
   rules: DbDiscountRule[],
   categories: DbCategory[],
+  salesByProductId?: Map<string, number>,
 ): Product {
   const prodImages: ProductImage[] = images
     .filter((i) => i.product_id === product.id)
@@ -193,7 +200,7 @@ export function hydrateProduct(
     discountSavings: Math.max(0, totalSavings),
     appliedDiscounts: discounted.applied,
     badge: product.badge ?? (totalSavings > 0 ? 'Sale' : undefined),
-    image: primaryImage?.url ?? '/media/product_science_dress_1798357960404.jpg',
+    image: primaryImage?.url ?? '',
     imageAlt: primaryImage?.altText ?? product.image_alt ?? product.title,
     images: prodImages,
     sizes: uniqueSizes.length > 0 ? uniqueSizes : product.sizes,
@@ -207,13 +214,48 @@ export function hydrateProduct(
     status: product.status,
     seoTitle: product.seo_title || `${product.title} | Zebra Creation USA`,
     metaDescription: product.meta_description || product.short_description || product.description.slice(0, 155),
+    department: product.department,
+    podProvider: product.pod_provider,
+    productType: product.product_type,
+    printMethod: product.print_method,
+    designStatus: product.design_status,
+    availabilityStatus: product.availability_status,
+    targetAudience: Array.isArray(product.target_audience) ? product.target_audience : [],
+    nicheTags: Array.isArray(product.niche_tags) ? product.niche_tags : [],
+    aestheticTags: Array.isArray(product.aesthetic_tags) ? product.aesthetic_tags : [],
+    seasonTags: Array.isArray(product.season_tags) ? product.season_tags : [],
+    campaignTags: Array.isArray(product.campaign_tags) ? product.campaign_tags : [],
+    occasionTags: Array.isArray(product.occasion_tags) ? product.occasion_tags : [],
+    sleeveLength: product.sleeve_length,
+    dressLength: product.dress_length,
+    silhouette: product.silhouette,
+    fitStyle: product.fit_style,
+    neckline: product.neckline,
+    skirtStyle: product.skirt_style,
+    patternTheme: product.pattern_theme,
+    careInfo: product.care_info,
+    btsSkuCode: product.bts_sku_code,
+    launchPriority: product.launch_priority,
+    demandPriority: product.demand_priority,
+    designTheme: product.design_theme,
+    isDemo: Boolean(product.is_demo) || product.data_source === 'seed',
+    dataSource: product.data_source,
+    publishedAt: product.published_at ?? product.created_at,
+    salesCount: salesByProductId?.get(product.id) ?? 0,
   };
 }
 
-export function hydrateCategory(cat: DbCategory, publishedProducts: DbProduct[]): CategoryRecord {
-  const count = publishedProducts.filter(
-    (p) => p.category_id === cat.id || p.collections.includes(cat.slug),
-  ).length;
+export function hydrateCategory(
+  cat: DbCategory,
+  publishedProducts: DbProduct[],
+  allCategories: DbCategory[] = [],
+  now = new Date(),
+  activeRegion = 'US',
+): CategoryRecord {
+  const matched = getProductsForCollection(cat, publishedProducts, allCategories);
+  const count = matched.length;
+  const isActiveNow = isCollectionActiveNow(cat, now, activeRegion);
+  const effectiveIndexable = isCollectionIndexable(cat, count, now, activeRegion);
   return {
     id: cat.id,
     slug: cat.slug,
@@ -222,11 +264,29 @@ export function hydrateCategory(cat: DbCategory, publishedProducts: DbProduct[])
     description: cat.description,
     imageUrl: cat.image_url,
     imageAlt: cat.image_alt || cat.name,
-    seoTitle: cat.seo_title || `${cat.name} | Zebra Creation USA`,
+    seoTitle: cat.seo_title || `${cat.name} | Zebra Creation`,
     metaDescription: cat.meta_description || cat.description.slice(0, 155),
     status: cat.status,
     sortOrder: cat.sort_order,
     productCount: count,
+    kind: cat.kind ?? 'department',
+    parentId: cat.parent_id ?? null,
+    h1Heading: cat.h1_heading || cat.name,
+    longSeoDescription: cat.long_seo_description || '',
+    featuredProductIds: Array.isArray(cat.featured_product_ids) ? cat.featured_product_ids : [],
+    relatedCollections: Array.isArray(cat.related_collections) ? cat.related_collections : [],
+    relatedDepartments: Array.isArray(cat.related_departments) ? cat.related_departments : [],
+    faqs: Array.isArray(cat.faqs) ? cat.faqs : [],
+    indexable: cat.indexable !== false,
+    effectiveIndexable,
+    isFeatured: Boolean(cat.is_featured),
+    isActiveNow,
+    scheduleStart: cat.schedule_start ?? null,
+    scheduleEnd: cat.schedule_end ?? null,
+    region: cat.region ?? 'US',
+    seasonMonths: Array.isArray(cat.season_months) ? cat.season_months : undefined,
+    campaignType: cat.campaign_type,
+    filterTags: Array.isArray(cat.filter_tags) ? cat.filter_tags : [],
   };
 }
 
@@ -335,10 +395,7 @@ export function buildServerQuote(
       return { quote: null, error: 'One or more selected items are no longer available.' };
     }
     const product = state.products.find(
-      (p) =>
-        p.id === variant.product_id &&
-        p.status === 'published' &&
-        (!p.category_id || publishedCategoryIds.has(p.category_id)),
+      (p) => p.id === variant.product_id && isCustomerFacingProduct(p, publishedCategoryIds),
     );
     if (!product) {
       return { quote: null, error: 'One or more products are currently unavailable.' };
@@ -375,7 +432,7 @@ export function buildServerQuote(
       variantId: variant.id,
       sku: variant.sku,
       title: product.title,
-      image: imgMap.get(product.id) ?? '/media/product_science_dress_1798357960404.jpg',
+      image: imgMap.get(product.id) ?? '',
       size: variant.size,
       color: variant.color,
       quantity: qty,

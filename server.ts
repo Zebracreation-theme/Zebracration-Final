@@ -35,9 +35,11 @@ import {
   readStore,
   saveAdminRecord,
   saveContactMessage,
+  saveHomeContent,
   saveNewsletterSubscriber,
   saveSettings,
   setVariantInventory,
+  updateBtsMatrixItem,
   updateCustomerProfileName,
   updateOrderRecord,
   updateProductStatus,
@@ -83,6 +85,14 @@ import {
   type SessionPayload,
 } from './server/security.ts';
 import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo.ts';
+import {
+  computeRealProductSales,
+  getCurrentSeasonSlug,
+  isCustomerFacingProduct,
+  isExplicitDemoProduct,
+  LEGACY_COLLECTION_REDIRECTS,
+} from './server/taxonomy.ts';
+import { getSeedProductIds } from './server/seedData.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
 import type { DbOrder, DbOrderItem, DbProductImage, DbProductReview, DbProductVariant, DbInventory } from './server/types.ts';
 import type {
@@ -337,6 +347,19 @@ async function startServer() {
     }
   });
 
+  // ---------------- Permanent 301 Redirects for Legacy Collection Slugs ----------------
+  app.get('/collections/:slug', (req, res, next) => {
+    const rawSlug = String(req.params.slug || '').trim().toLowerCase();
+    const targetSlug = LEGACY_COLLECTION_REDIRECTS[rawSlug];
+    if (targetSlug) {
+      const qsIndex = req.originalUrl.indexOf('?');
+      const qs = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
+      res.redirect(301, `/collections/${encodeURIComponent(targetSlug)}${qs}`);
+      return;
+    }
+    next();
+  });
+
   // ---------------- Geo Check Status ----------------
 
   app.get('/api/geo-status', async (req, res) => {
@@ -359,14 +382,40 @@ async function startServer() {
   app.get('/api/storefront/catalog', async (_req, res) => {
     try {
       const state = await readStore();
+      const now = new Date();
+      const activeRegion = state.store_settings.active_season_region || 'US';
+      const regionalCalendars = state.store_settings.regional_calendars ?? [];
+      const activeCalendar =
+        regionalCalendars.find((c) => c.region === activeRegion) ??
+        regionalCalendars[0] ?? {
+          region: 'US',
+          label: 'United States (Northern Hemisphere)',
+          seasons: {
+            spring: [3, 4, 5],
+            summer: [6, 7, 8],
+            fall: [9, 10, 11],
+            winter: [12, 1, 2],
+          },
+          defaultCampaigns: ['back-to-school', 'halloween', 'christmas', 'valentines-day'],
+        };
+
+      const currentSeason = getCurrentSeasonSlug(activeCalendar.seasons, now);
+      const { salesByProductId, hasOrderSalesData } = computeRealProductSales(
+        state.orders,
+        state.order_items,
+      );
+
       const publishedCategories = state.categories
         .filter((c) => c.status === 'published')
         .sort((a, b) => a.sort_order - b.sort_order);
       const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
-      const publishedProducts = state.products.filter(
-        (p) =>
-          p.status === 'published' &&
-          (!p.category_id || publishedCategoryIds.has(p.category_id)),
+      const storageMode = getStorageMode();
+      const databaseConnected = storageMode === 'supabase';
+      const excludedDemoCount = state.products.filter(
+        (p) => p.status === 'published' && isExplicitDemoProduct(p),
+      ).length;
+      const publishedProducts = state.products.filter((p) =>
+        isCustomerFacingProduct(p, publishedCategoryIds),
       );
 
       const products = publishedProducts.map((p) =>
@@ -377,13 +426,69 @@ async function startServer() {
           state.inventory,
           state.discount_rules,
           state.categories,
+          salesByProductId,
         ),
       );
-      const categories = publishedCategories.map((c) => hydrateCategory(c, publishedProducts));
+      const categories = publishedCategories.map((c) =>
+        hydrateCategory(c, publishedProducts, state.categories, now, activeRegion),
+      );
+
+      const hc = state.home_content;
+      const homeContent = hc
+        ? {
+            heroEyebrow: hc.hero_eyebrow,
+            heroTitle: hc.hero_title,
+            heroSubtitle: hc.hero_subtitle,
+            heroPrimaryCta: hc.hero_primary_cta,
+            heroPrimaryRoute: hc.hero_primary_route,
+            heroSecondaryCta: hc.hero_secondary_cta,
+            heroSecondaryRoute: hc.hero_secondary_route,
+            heroNote: hc.hero_note,
+            brandIntroEyebrow: hc.brand_intro_eyebrow,
+            brandIntroTitle: hc.brand_intro_title,
+            brandIntroText: hc.brand_intro_text,
+            podInfoEyebrow: hc.pod_info_eyebrow,
+            podInfoTitle: hc.pod_info_title,
+            podInfoText: hc.pod_info_text,
+            btsFeatureEyebrow: hc.bts_feature_eyebrow,
+            btsFeatureTitle: hc.bts_feature_title,
+            btsFeatureText: hc.bts_feature_text,
+            btsFeatureCta: hc.bts_feature_cta,
+            showSeasonalSection: Boolean(hc.show_seasonal_section),
+            showBtsSection: Boolean(hc.show_bts_section),
+            showNewArrivals: Boolean(hc.show_new_arrivals),
+            showAestheticsSection: Boolean(hc.show_aesthetics_section),
+            showOccasionSection: Boolean(hc.show_occasion_section),
+          }
+        : undefined;
+
+      const btsMatrix = (state.bts_matrix ?? []).map((item) => ({
+        code: item.code,
+        productType: item.product_type,
+        title: item.title,
+        theme: item.theme,
+        targetAudience: item.target_audience,
+        provider: item.provider,
+        printMethod: item.print_method,
+        designStatus: item.design_status,
+        availabilityStatus: item.availability_status,
+        launchPriority: item.launch_priority,
+        mappedProductSlug: item.mapped_product_slug,
+        notes: item.notes,
+      }));
 
       res.json({
         products,
         categories,
+        homeContent,
+        btsMatrix,
+        hasOrderSalesData,
+        currentSeason,
+        activeSeasonRegion: activeRegion,
+        regionalCalendars,
+        storageMode,
+        databaseConnected,
+        excludedDemoCount,
         settings: {
           storeName: state.store_settings.store_name,
           currency: 'USD',
@@ -407,10 +512,7 @@ async function startServer() {
         state.categories.filter((c) => c.status === 'published').map((c) => c.id),
       );
       const prod = state.products.find(
-        (p) =>
-          p.slug === req.params.slug &&
-          p.status === 'published' &&
-          (!p.category_id || publishedCategoryIds.has(p.category_id)),
+        (p) => p.slug === req.params.slug && isCustomerFacingProduct(p, publishedCategoryIds),
       );
       if (!prod) {
         res.status(404).json({ error: 'Product not found.' });
@@ -2011,17 +2113,45 @@ async function startServer() {
   // Admin Products CRUD
   app.get('/api/admin/products', requireAdmin, async (_req, res) => {
     const state = await readStore();
-    const products = state.products.map((p) =>
-      hydrateProduct(
+    const seedIds = getSeedProductIds();
+    const storageMode = getStorageMode();
+    const databaseConnected = storageMode === 'supabase';
+    let explicitDemoCount = 0;
+    let unflaggedSeedMatchCount = 0;
+    let genuineProductCount = 0;
+
+    const products = state.products.map((p) => {
+      const explicitDemo = isExplicitDemoProduct(p);
+      const seedAuditMatch = !explicitDemo && seedIds.has(p.id);
+      if (explicitDemo) explicitDemoCount += 1;
+      else if (seedAuditMatch) unflaggedSeedMatchCount += 1;
+      else genuineProductCount += 1;
+
+      const hydrated = hydrateProduct(
         p,
         state.product_images,
         state.product_variants,
         state.inventory,
         state.discount_rules,
         state.categories,
-      ),
-    );
-    res.json({ products });
+      );
+      return {
+        ...hydrated,
+        isDemo: explicitDemo,
+        dataSource: p.data_source,
+        seedAuditMatch,
+      };
+    });
+    res.json({
+      products,
+      storageMode,
+      databaseConnected,
+      demoSummary: {
+        explicitDemoCount,
+        unflaggedSeedMatchCount,
+        genuineProductCount,
+      },
+    });
   });
 
   const productSchema = z.object({
@@ -2045,6 +2175,34 @@ async function startServer() {
     seoTitle: z.string().trim().max(180).default(''),
     metaDescription: z.string().trim().max(320).default(''),
     imageAlt: z.string().trim().max(240).default(''),
+    department: z.string().trim().max(80).optional(),
+    podProvider: z.string().trim().max(80).optional(),
+    productType: z.string().trim().max(80).optional(),
+    printMethod: z.string().trim().max(80).optional(),
+    designStatus: z.enum(['ready', 'in_design', 'planned', 'hold']).optional(),
+    availabilityStatus: z
+      .enum(['verified_available', 'alternative_available', 'unavailable', 'awaiting_verification'])
+      .optional(),
+    targetAudience: z.array(z.string().trim().max(80)).optional(),
+    nicheTags: z.array(z.string().trim().max(80)).optional(),
+    aestheticTags: z.array(z.string().trim().max(80)).optional(),
+    seasonTags: z.array(z.string().trim().max(80)).optional(),
+    campaignTags: z.array(z.string().trim().max(80)).optional(),
+    occasionTags: z.array(z.string().trim().max(80)).optional(),
+    sleeveLength: z.string().trim().max(80).optional(),
+    dressLength: z.string().trim().max(80).optional(),
+    silhouette: z.string().trim().max(80).optional(),
+    fitStyle: z.string().trim().max(80).optional(),
+    neckline: z.string().trim().max(80).optional(),
+    skirtStyle: z.string().trim().max(80).optional(),
+    patternTheme: z.string().trim().max(120).optional(),
+    careInfo: z.string().trim().max(400).optional(),
+    btsSkuCode: z.string().trim().max(40).optional(),
+    launchPriority: z.enum(['P1', 'P2', 'P3']).optional(),
+    demandPriority: z.enum(['High', 'Medium-High', 'Medium', 'Low']).optional(),
+    designTheme: z.string().trim().max(200).optional(),
+    isDemo: z.boolean().optional(),
+    dataSource: z.enum(['seed', 'admin', 'provider', 'database']).optional(),
     images: z
       .array(
         z.object({
@@ -2126,6 +2284,7 @@ async function startServer() {
       return;
     }
 
+    const existingProd = state.products.find((p) => p.id === id);
     const dbProduct = {
       id,
       slug,
@@ -2147,7 +2306,41 @@ async function startServer() {
       seo_title: data.seoTitle || `${data.title} | Zebra Creation USA`,
       meta_description: data.metaDescription || data.shortDescription || data.description.slice(0, 155),
       image_alt: data.imageAlt || data.title,
-      created_at: state.products.find((p) => p.id === id)?.created_at ?? now,
+      department: data.department ?? existingProd?.department,
+      pod_provider: data.podProvider ?? existingProd?.pod_provider,
+      product_type: data.productType ?? existingProd?.product_type,
+      print_method: data.printMethod ?? existingProd?.print_method,
+      design_status: data.designStatus ?? existingProd?.design_status,
+      availability_status: data.availabilityStatus ?? existingProd?.availability_status,
+      target_audience: data.targetAudience ?? existingProd?.target_audience ?? [],
+      niche_tags: data.nicheTags ?? existingProd?.niche_tags ?? [],
+      aesthetic_tags: data.aestheticTags ?? existingProd?.aesthetic_tags ?? [],
+      season_tags: data.seasonTags ?? existingProd?.season_tags ?? [],
+      campaign_tags: data.campaignTags ?? existingProd?.campaign_tags ?? [],
+      occasion_tags: data.occasionTags ?? existingProd?.occasion_tags ?? [],
+      sleeve_length: data.sleeveLength ?? existingProd?.sleeve_length,
+      dress_length: data.dressLength ?? existingProd?.dress_length,
+      silhouette: data.silhouette ?? existingProd?.silhouette,
+      fit_style: data.fitStyle ?? existingProd?.fit_style,
+      neckline: data.neckline ?? existingProd?.neckline,
+      skirt_style: data.skirtStyle ?? existingProd?.skirt_style,
+      pattern_theme: data.patternTheme ?? existingProd?.pattern_theme,
+      care_info: data.careInfo ?? existingProd?.care_info,
+      bts_sku_code: data.btsSkuCode ?? existingProd?.bts_sku_code,
+      launch_priority: data.launchPriority ?? existingProd?.launch_priority,
+      demand_priority: data.demandPriority ?? existingProd?.demand_priority,
+      design_theme: data.designTheme ?? existingProd?.design_theme,
+      is_demo: data.isDemo ?? (existingProd ? Boolean(existingProd.is_demo) : false),
+      data_source:
+        data.dataSource ??
+        (existingProd
+          ? existingProd.data_source
+          : 'admin'),
+      published_at:
+        data.status === 'published'
+          ? (existingProd?.published_at ?? now)
+          : existingProd?.published_at,
+      created_at: existingProd?.created_at ?? now,
       updated_at: now,
     };
 
@@ -2225,9 +2418,11 @@ async function startServer() {
   // Admin Categories CRUD
   app.get('/api/admin/categories', requireAdmin, async (_req, res) => {
     const state = await readStore();
-    const categories = state.categories
+    const now = new Date();
+    const activeRegion = state.store_settings.active_season_region || 'US';
+    const categories = [...state.categories]
       .sort((a, b) => a.sort_order - b.sort_order)
-      .map((c) => hydrateCategory(c, state.products));
+      .map((c) => hydrateCategory(c, state.products.filter((p) => p.status === 'published'), state.categories, now, activeRegion));
     res.json({ categories });
   });
 
@@ -2243,6 +2438,31 @@ async function startServer() {
     metaDescription: z.string().trim().max(320).default(''),
     status: z.enum(['draft', 'published']).default('published'),
     sortOrder: z.number().int().min(0).max(999).default(10),
+    kind: z
+      .enum(['department', 'product_type', 'style', 'audience', 'season', 'campaign', 'occasion'])
+      .optional(),
+    parentId: z.string().trim().nullable().optional(),
+    h1Heading: z.string().trim().max(200).optional(),
+    longSeoDescription: z.string().trim().max(5000).optional(),
+    featuredProductIds: z.array(z.string().trim().max(120)).optional(),
+    relatedCollections: z.array(z.string().trim().max(120)).optional(),
+    relatedDepartments: z.array(z.string().trim().max(120)).optional(),
+    faqs: z
+      .array(
+        z.object({
+          question: z.string().trim().min(3).max(300),
+          answer: z.string().trim().min(3).max(1200),
+        }),
+      )
+      .optional(),
+    indexable: z.boolean().optional(),
+    isFeatured: z.boolean().optional(),
+    scheduleStart: z.string().trim().nullable().optional(),
+    scheduleEnd: z.string().trim().nullable().optional(),
+    region: z.string().trim().max(20).optional(),
+    seasonMonths: z.array(z.number().int().min(1).max(12)).optional(),
+    campaignType: z.enum(['evergreen_season', 'temporary_campaign']).optional(),
+    filterTags: z.array(z.string().trim().max(80)).optional(),
   });
 
   app.post('/api/admin/categories', requireAdmin, async (req, res) => {
@@ -2259,6 +2479,7 @@ async function startServer() {
     const now = new Date().toISOString();
     const state = await readStore();
     const id = d.id?.trim() || `cat-${Date.now()}`;
+    const existingCat = state.categories.find((c) => c.id === id);
     const slug = sanitizeSlug(d.slug || d.name);
     const saved = await upsertCategory({
       id,
@@ -2272,7 +2493,23 @@ async function startServer() {
       meta_description: d.metaDescription || d.description.slice(0, 155),
       status: d.status,
       sort_order: d.sortOrder,
-      created_at: state.categories.find((c) => c.id === id)?.created_at ?? now,
+      kind: d.kind ?? existingCat?.kind ?? 'style',
+      parent_id: d.parentId !== undefined ? d.parentId : (existingCat?.parent_id ?? null),
+      h1_heading: d.h1Heading ?? existingCat?.h1_heading ?? d.name,
+      long_seo_description: d.longSeoDescription ?? existingCat?.long_seo_description ?? '',
+      featured_product_ids: d.featuredProductIds ?? existingCat?.featured_product_ids ?? [],
+      related_collections: d.relatedCollections ?? existingCat?.related_collections ?? [],
+      related_departments: d.relatedDepartments ?? existingCat?.related_departments ?? [],
+      faqs: d.faqs ?? existingCat?.faqs ?? [],
+      indexable: d.indexable !== undefined ? d.indexable : (existingCat?.indexable ?? true),
+      is_featured: d.isFeatured !== undefined ? d.isFeatured : (existingCat?.is_featured ?? false),
+      schedule_start: d.scheduleStart !== undefined ? (d.scheduleStart || null) : (existingCat?.schedule_start ?? null),
+      schedule_end: d.scheduleEnd !== undefined ? (d.scheduleEnd || null) : (existingCat?.schedule_end ?? null),
+      region: d.region ?? existingCat?.region ?? 'US',
+      season_months: d.seasonMonths ?? existingCat?.season_months,
+      campaign_type: d.campaignType ?? existingCat?.campaign_type,
+      filter_tags: d.filterTags ?? existingCat?.filter_tags ?? [],
+      created_at: existingCat?.created_at ?? now,
       updated_at: now,
     });
     res.status(d.id ? 200 : 201).json({ category: saved });
@@ -2281,6 +2518,122 @@ async function startServer() {
   app.delete('/api/admin/categories/:id', requireAdmin, async (req, res) => {
     await deleteCategoryById(String(req.params.id));
     res.json({ ok: true });
+  });
+
+  // Admin Homepage Content CMS
+  const homeContentSchema = z.object({
+    heroEyebrow: z.string().trim().max(120),
+    heroTitle: z.string().trim().min(2).max(200),
+    heroSubtitle: z.string().trim().max(400),
+    heroPrimaryCta: z.string().trim().max(80),
+    heroPrimaryRoute: z.string().trim().max(160),
+    heroSecondaryCta: z.string().trim().max(80),
+    heroSecondaryRoute: z.string().trim().max(160),
+    heroNote: z.string().trim().max(240),
+    brandIntroEyebrow: z.string().trim().max(120),
+    brandIntroTitle: z.string().trim().max(200),
+    brandIntroText: z.string().trim().max(1000),
+    podInfoEyebrow: z.string().trim().max(120),
+    podInfoTitle: z.string().trim().max(200),
+    podInfoText: z.string().trim().max(1200),
+    btsFeatureEyebrow: z.string().trim().max(120),
+    btsFeatureTitle: z.string().trim().max(200),
+    btsFeatureText: z.string().trim().max(1000),
+    btsFeatureCta: z.string().trim().max(80),
+    showSeasonalSection: z.boolean(),
+    showBtsSection: z.boolean(),
+    showNewArrivals: z.boolean(),
+    showAestheticsSection: z.boolean(),
+    showOccasionSection: z.boolean(),
+  });
+
+  app.put('/api/admin/home-content', requireAdmin, async (req, res) => {
+    const parsed = homeContentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid homepage content.' });
+      return;
+    }
+    const c = parsed.data;
+    const saved = await saveHomeContent({
+      hero_eyebrow: c.heroEyebrow,
+      hero_title: c.heroTitle,
+      hero_subtitle: c.heroSubtitle,
+      hero_primary_cta: c.heroPrimaryCta,
+      hero_primary_route: c.heroPrimaryRoute,
+      hero_secondary_cta: c.heroSecondaryCta,
+      hero_secondary_route: c.heroSecondaryRoute,
+      hero_note: c.heroNote,
+      brand_intro_eyebrow: c.brandIntroEyebrow,
+      brand_intro_title: c.brandIntroTitle,
+      brand_intro_text: c.brandIntroText,
+      pod_info_eyebrow: c.podInfoEyebrow,
+      pod_info_title: c.podInfoTitle,
+      pod_info_text: c.podInfoText,
+      bts_feature_eyebrow: c.btsFeatureEyebrow,
+      bts_feature_title: c.btsFeatureTitle,
+      bts_feature_text: c.btsFeatureText,
+      bts_feature_cta: c.btsFeatureCta,
+      show_seasonal_section: c.showSeasonalSection,
+      show_bts_section: c.showBtsSection,
+      show_new_arrivals: c.showNewArrivals,
+      show_aesthetics_section: c.showAestheticsSection,
+      show_occasion_section: c.showOccasionSection,
+      updated_at: new Date().toISOString(),
+    });
+    res.json({ ok: true, homeContent: c, updatedAt: saved.updated_at });
+  });
+
+  // Admin Back-to-School Matrix Status Editor
+  const btsPatchSchema = z.object({
+    designStatus: z.enum(['ready', 'in_design', 'planned', 'hold']).optional(),
+    availabilityStatus: z
+      .enum(['verified_available', 'alternative_available', 'unavailable', 'awaiting_verification'])
+      .optional(),
+    launchPriority: z.enum(['P1', 'P2', 'P3']).optional(),
+    provider: z.string().trim().max(80).optional(),
+    printMethod: z.string().trim().max(80).optional(),
+    mappedProductSlug: z.string().trim().max(180).nullable().optional(),
+    notes: z.string().trim().max(600).optional(),
+  });
+
+  app.patch('/api/admin/bts-matrix/:code', requireAdmin, async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const parsed = btsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid BTS matrix update.' });
+      return;
+    }
+    const patch = parsed.data;
+    const updated = await updateBtsMatrixItem(code, {
+      ...(patch.designStatus !== undefined ? { design_status: patch.designStatus } : {}),
+      ...(patch.availabilityStatus !== undefined ? { availability_status: patch.availabilityStatus } : {}),
+      ...(patch.launchPriority !== undefined ? { launch_priority: patch.launchPriority } : {}),
+      ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+      ...(patch.printMethod !== undefined ? { print_method: patch.printMethod } : {}),
+      ...(patch.mappedProductSlug !== undefined ? { mapped_product_slug: patch.mappedProductSlug } : {}),
+      ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'BTS SKU matrix row not found.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      item: {
+        code: updated.code,
+        productType: updated.product_type,
+        title: updated.title,
+        theme: updated.theme,
+        targetAudience: updated.target_audience,
+        provider: updated.provider,
+        printMethod: updated.print_method,
+        designStatus: updated.design_status,
+        availabilityStatus: updated.availability_status,
+        launchPriority: updated.launch_priority,
+        mappedProductSlug: updated.mapped_product_slug,
+        notes: updated.notes,
+      },
+    });
   });
 
   // Admin Inventory Manual Update
@@ -2776,6 +3129,7 @@ async function startServer() {
         lowStockThreshold: s.low_stock_threshold,
         enforceUsGeoRestriction: s.enforce_us_geo_restriction,
         supportEmail: s.support_email,
+        activeSeasonRegion: s.active_season_region || 'US',
       },
     });
   });
@@ -2789,6 +3143,7 @@ async function startServer() {
       lowStockThreshold: z.number().int().min(0).max(500),
       enforceUsGeoRestriction: z.boolean(),
       supportEmail: z.string().trim().email().max(180),
+      activeSeasonRegion: z.enum(['US', 'EU', 'AU']).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -2805,6 +3160,7 @@ async function startServer() {
       low_stock_threshold: parsed.data.lowStockThreshold,
       enforce_us_geo_restriction: parsed.data.enforceUsGeoRestriction,
       support_email: parsed.data.supportEmail,
+      active_season_region: parsed.data.activeSeasonRegion ?? current.active_season_region ?? 'US',
       updated_at: new Date().toISOString(),
     });
     res.json({ ok: true, settings: saved });

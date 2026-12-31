@@ -1,3 +1,23 @@
+export type CollectionKind =
+  | 'department'
+  | 'product_type'
+  | 'style'
+  | 'audience'
+  | 'season'
+  | 'campaign'
+  | 'occasion';
+
+export type AvailabilityStatus =
+  | 'verified_available'
+  | 'alternative_available'
+  | 'unavailable'
+  | 'awaiting_verification';
+
+export interface CategoryFaq {
+  question: string;
+  answer: string;
+}
+
 export interface DbCategory {
   id: string;
   slug: string;
@@ -10,6 +30,22 @@ export interface DbCategory {
   meta_description: string;
   status: 'draft' | 'published';
   sort_order: number;
+  kind?: CollectionKind;
+  parent_id?: string | null;
+  h1_heading?: string;
+  long_seo_description?: string;
+  featured_product_ids?: string[];
+  related_collections?: string[];
+  related_departments?: string[];
+  faqs?: CategoryFaq[];
+  indexable?: boolean;
+  is_featured?: boolean;
+  schedule_start?: string | null;
+  schedule_end?: string | null;
+  region?: string;
+  season_months?: number[];
+  campaign_type?: 'evergreen_season' | 'temporary_campaign';
+  filter_tags?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -35,6 +71,33 @@ export interface DbProduct {
   seo_title: string;
   meta_description: string;
   image_alt: string;
+  department?: string;
+  pod_provider?: string;
+  product_type?: string;
+  print_method?: string;
+  design_status?: 'ready' | 'in_design' | 'planned' | 'hold';
+  availability_status?: AvailabilityStatus;
+  target_audience?: string[];
+  niche_tags?: string[];
+  aesthetic_tags?: string[];
+  season_tags?: string[];
+  campaign_tags?: string[];
+  occasion_tags?: string[];
+  sleeve_length?: string;
+  dress_length?: string;
+  silhouette?: string;
+  fit_style?: string;
+  neckline?: string;
+  skirt_style?: string;
+  pattern_theme?: string;
+  care_info?: string;
+  bts_sku_code?: string;
+  launch_priority?: 'P1' | 'P2' | 'P3';
+  demand_priority?: 'High' | 'Medium-High' | 'Medium' | 'Low';
+  design_theme?: string;
+  is_demo?: boolean;
+  data_source?: 'seed' | 'admin' | 'provider' | 'database';
+  published_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -161,6 +224,60 @@ export interface DbAdmin {
   created_at: string;
 }
 
+export interface RegionalSeasonCalendar {
+  region: string;
+  label: string;
+  seasons: {
+    spring: number[];
+    summer: number[];
+    fall: number[];
+    winter: number[];
+  };
+  defaultCampaigns: string[];
+}
+
+export interface DbBtsMatrixItem {
+  code: string;
+  product_type: string;
+  title: string;
+  theme: string;
+  target_audience: string[];
+  provider: string;
+  print_method: string;
+  design_status: 'ready' | 'in_design' | 'planned' | 'hold';
+  availability_status: AvailabilityStatus;
+  launch_priority: 'P1' | 'P2' | 'P3';
+  mapped_product_slug: string | null;
+  notes: string;
+}
+
+export interface DbHomeContent {
+  hero_eyebrow: string;
+  hero_title: string;
+  hero_subtitle: string;
+  hero_primary_cta: string;
+  hero_primary_route: string;
+  hero_secondary_cta: string;
+  hero_secondary_route: string;
+  hero_note: string;
+  brand_intro_eyebrow: string;
+  brand_intro_title: string;
+  brand_intro_text: string;
+  pod_info_eyebrow: string;
+  pod_info_title: string;
+  pod_info_text: string;
+  bts_feature_eyebrow: string;
+  bts_feature_title: string;
+  bts_feature_text: string;
+  bts_feature_cta: string;
+  show_seasonal_section: boolean;
+  show_bts_section: boolean;
+  show_new_arrivals: boolean;
+  show_aesthetics_section: boolean;
+  show_occasion_section: boolean;
+  updated_at: string;
+}
+
 export interface DbStoreSettings {
   id: string;
   store_name: string;
@@ -173,6 +290,8 @@ export interface DbStoreSettings {
   low_stock_threshold: number;
   enforce_us_geo_restriction: boolean;
   support_email: string;
+  active_season_region?: string;
+  regional_calendars?: RegionalSeasonCalendar[];
   updated_at: string;
 }
 
@@ -237,4 +356,6 @@ export interface LocalStoreState {
   contact_messages: DbContactMessage[];
   product_reviews: DbProductReview[];
   promo_codes: DbPromoCode[];
+  bts_matrix?: DbBtsMatrixItem[];
+  home_content?: DbHomeContent;
 }

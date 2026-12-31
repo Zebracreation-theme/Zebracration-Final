@@ -26,27 +26,27 @@ export function Footer({ onNavigate }: FooterProps) {
   return (
     <footer className="zc-footer">
       <div className="zc-container">
-        <div className="zc-footer__grid">
+        <div className="zc-footer__grid zc-footer__grid--5">
           <div>
             <p className="zc-eyebrow" style={{ marginBottom: 8 }}>
               Newsletter
             </p>
-            <h3 className="zc-footer__heading" style={{ fontSize: '1.55rem' }}>
-              A Little Inspiration, Delivered
+            <h3 className="zc-footer__heading" style={{ fontSize: '1.5rem' }}>
+              New Prints, Thoughtfully Released
             </h3>
-            <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--zc-muted)', maxWidth: 360 }}>
-              Be the first to discover new subject-inspired prints, seasonal classroom edits, and
-              occasionwear drops.
+            <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--zc-muted)', maxWidth: 320 }}>
+              Be first to see new department drops, curated aesthetics, seasonal edits, and Back to
+              School classroom collections.
             </p>
             {subscribed ? (
               <p
                 style={{
-                  marginTop: 16,
-                  padding: '12px 16px',
+                  marginTop: 14,
+                  padding: '10px 14px',
                   borderRadius: 12,
                   background: 'rgba(148, 30, 118, 0.08)',
                   color: 'var(--zc-primary)',
-                  fontSize: '0.9rem',
+                  fontSize: '0.88rem',
                   fontWeight: 600,
                 }}
               >
@@ -71,155 +71,51 @@ export function Footer({ onNavigate }: FooterProps) {
           </div>
 
           <div>
-            <h4 className="zc-footer__heading">Shop</h4>
+            <h4 className="zc-footer__heading">Departments</h4>
             <ul className="zc-footer__links">
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'skater-dresses-zebra-creation' })}
-                >
-                  Teacher Dresses
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'skirts' })}
-                >
-                  Teacher Skirts
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'best-selling' })}
-                >
-                  Teacher Favorites
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'event-dress' })}
-                >
-                  The Occasion Edit
-                </button>
-              </li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'dresses' })}>Dresses</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'tops' })}>Tops</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'leggings' })}>Leggings</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'bottoms' })}>Bottoms</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'event-dress' })}>Occasion Edit</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'all' })}>All Styles</button></li>
             </ul>
           </div>
 
           <div>
-            <h4 className="zc-footer__heading">Subjects</h4>
+            <h4 className="zc-footer__heading">Style &amp; Seasonal</h4>
             <ul className="zc-footer__links">
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'math-teacher-clothing' })}
-                >
-                  Math Teacher
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'science-teacher-clothing' })}
-                >
-                  Science Teacher
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'english-teacher-clothing' })}
-                >
-                  English Teacher
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'art-teacher-clothing' })}
-                >
-                  Art Teacher
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'collection', handle: 'history-teacher-clothing' })}
-                >
-                  History Teacher
-                </button>
-              </li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'styles' })}>Shop by Style Hub</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'dark-academia' })}>Dark Academia</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'cottagecore' })}>Cottagecore</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'celestial' })}>Celestial</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'spring' })}>Spring</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'summer' })}>Summer</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'fall' })}>Fall</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'collection', handle: 'winter' })}>Winter</button></li>
+            </ul>
+          </div>
+
+          <div>
+            <h4 className="zc-footer__heading">Back to School</h4>
+            <ul className="zc-footer__links">
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school' })}>Teacher Hub</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school', garment: 'teacher-dresses' })}>Teacher Dresses</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school', garment: 'teacher-sweatshirts' })}>Teacher Sweatshirts</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school', garment: 'teacher-skirts' })}>Teacher Skirts</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school', role: 'stem' })}>STEM &amp; Science</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'back-to-school', role: 'librarian' })}>Librarians</button></li>
             </ul>
           </div>
 
           <div>
             <h4 className="zc-footer__heading">Care &amp; Info</h4>
             <ul className="zc-footer__links">
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'account' })}
-                >
-                  Track Order / Account
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'contact' })}
-                >
-                  Contact Us
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'policy', handle: 'shipping-policy' })}
-                >
-                  Shipping Policy
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'policy', handle: 'refund-policy' })}
-                >
-                  Refund Policy
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'policy', handle: 'privacy-policy' })}
-                >
-                  Privacy Policy
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  className="zc-footer__link"
-                  onClick={() => onNavigate({ name: 'admin' })}
-                >
-                  Admin Portal
-                </button>
-              </li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'account' })}>Track Order / Account</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'contact' })}>Contact Us</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'shipping-policy' })}>Shipping Policy</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'refund-policy' })}>Refund Policy</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'privacy-policy' })}>Privacy Policy</button></li>
             </ul>
           </div>
         </div>
@@ -229,14 +125,6 @@ export function Footer({ onNavigate }: FooterProps) {
           <div className="zc-footer__policies">
             <span>Sizes XS–2XL</span>
             <span>USD ($) · Ships across the USA</span>
-            <a
-              href="https://zebracreation.store/"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ textDecoration: 'underline' }}
-            >
-              zebracreation.store
-            </a>
           </div>
         </div>
       </div>

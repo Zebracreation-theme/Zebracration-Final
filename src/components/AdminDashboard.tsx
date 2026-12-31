@@ -3,10 +3,12 @@ import type { FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   Check,
   Edit3,
   Eye,
   EyeOff,
+  Home,
   LogOut,
   MessageSquare,
   Package,
@@ -21,18 +23,23 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { adminApi, getAdminToken, setAdminToken } from '../lib/api';
+import { adminApi, getAdminToken, setAdminToken, storefrontApi } from '../lib/api';
 import { formatUsd } from '../lib/usStates';
 import { AdminPromoCodesPanel } from './AdminPromoCodesPanel';
 import { AdminMessagesPanel, AdminReviewsPanel } from './AdminModerationPanels';
 import { AdminCustomersPanel } from './AdminCustomersPanel';
+import { AdminBtsAndHomePanel, AdminSeasonalPanel } from './AdminMerchandisingPanels';
 import type {
   AdminCustomerRecord,
   AdminOverview,
   AdminReviewRecord,
+  AvailabilityStatus,
+  BtsMatrixItem,
   CategoryRecord,
+  CollectionKind,
   ContactMessageRecord,
   DiscountRule,
+  HomeContent,
   NewsletterSubscriberRecord,
   OrderRecord,
   OrderStatus,
@@ -51,6 +58,8 @@ type AdminTab =
   | 'overview'
   | 'products'
   | 'categories'
+  | 'seasonal'
+  | 'bts-home'
   | 'inventory'
   | 'discounts'
   | 'orders'
@@ -106,6 +115,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [subscribers, setSubscribers] = useState<NewsletterSubscriberRecord[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [btsMatrix, setBtsMatrix] = useState<BtsMatrixItem[]>([]);
+  const [homeContent, setHomeContent] = useState<HomeContent | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState<'product' | 'category' | null>(null);
 
   // Product editor state
@@ -125,11 +136,28 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [pFit, setPFit] = useState('');
   const [pColorsText, setPColorsText] = useState('Warm Ivory');
   const [pSizesText, setPSizesText] = useState('XS, S, M, L, XL, 2XL');
-  const [pGalleryText, setPGalleryText] = useState('/media/product_science_dress_1798357960404.jpg');
+  const [pGalleryText, setPGalleryText] = useState('');
+  const [productStorageMode, setProductStorageMode] = useState<'supabase' | 'local'>('local');
+  const [productDemoSummary, setProductDemoSummary] = useState<{
+    explicitDemoCount: number;
+    unflaggedSeedMatchCount: number;
+    genuineProductCount: number;
+  } | null>(null);
   const [pImageAlt, setPImageAlt] = useState('');
   const [pStatus, setPStatus] = useState<ProductStatus>('published');
   const [pSeoTitle, setPSeoTitle] = useState('');
   const [pMetaDesc, setPMetaDesc] = useState('');
+  const [pDepartment, setPDepartment] = useState('dresses');
+  const [pProductType, setPProductType] = useState('Skater Dress');
+  const [pPodProvider, setPPodProvider] = useState('Printify');
+  const [pPrintMethod, setPPrintMethod] = useState('AOP Sublimation');
+  const [pDesignStatus, setPDesignStatus] = useState<'ready' | 'in_design' | 'planned' | 'hold'>('ready');
+  const [pAvailabilityStatus, setPAvailabilityStatus] = useState<AvailabilityStatus>('verified_available');
+  const [pAestheticTags, setPAestheticTags] = useState('');
+  const [pSeasonTags, setPSeasonTags] = useState('');
+  const [pCampaignTags, setPCampaignTags] = useState('');
+  const [pAudienceTags, setPAudienceTags] = useState('');
+  const [pBtsSkuCode, setPBtsSkuCode] = useState('');
   const [pVariants, setPVariants] = useState<VariantDraft[]>([]);
 
   // Category editor state
@@ -143,6 +171,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [cSeoTitle, setCSeoTitle] = useState('');
   const [cMetaDesc, setCMetaDesc] = useState('');
   const [cStatus, setCStatus] = useState<ProductStatus>('published');
+  const [cKind, setCKind] = useState<CollectionKind>('style');
+  const [cParentId, setCParentId] = useState<string>('');
+  const [cH1Heading, setCH1Heading] = useState('');
+  const [cLongSeo, setCLongSeo] = useState('');
+  const [cIndexable, setCIndexable] = useState(true);
 
   // Discount editor state
   const [dName, setDName] = useState('');
@@ -192,7 +225,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const loadAll = async () => {
     setBusy(true);
     try {
-      const [ov, pr, ca, di, pm, rv, ms, cu, or, st] = await Promise.all([
+      const [ov, pr, ca, di, pm, rv, ms, cu, or, st, pubCat] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getProducts(),
         adminApi.getCategories(),
@@ -203,9 +236,12 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         adminApi.getCustomers(),
         adminApi.getOrders(),
         adminApi.getSettings(),
+        storefrontApi.getCatalog(),
       ]);
       setOverview(ov);
       setProducts(pr.products);
+      if (pr.storageMode) setProductStorageMode(pr.storageMode);
+      if (pr.demoSummary) setProductDemoSummary(pr.demoSummary);
       setCategories(ca.categories);
       setDiscounts(di.discounts);
       setPromos(pm.promos);
@@ -215,6 +251,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setSubscribers(cu.subscribers);
       setOrders(or.orders);
       setSettings(st.settings);
+      if (pubCat.btsMatrix) setBtsMatrix(pubCat.btsMatrix);
+      if (pubCat.homeContent) setHomeContent(pubCat.homeContent);
 
       setSelectedOrder((prev) => {
         if (!prev) return null;
@@ -339,7 +377,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     setPFit('');
     setPColorsText('Warm Ivory');
     setPSizesText('XS, S, M, L, XL');
-    setPGalleryText('/media/product_science_dress_1798357960404.jpg');
+    setPGalleryText('');
     setPImageAlt('');
     setPStatus('published');
     setPSeoTitle('');
@@ -373,6 +411,17 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     setPStatus(p.status);
     setPSeoTitle(p.seoTitle);
     setPMetaDesc(p.metaDescription);
+    setPDepartment(p.department ?? 'dresses');
+    setPProductType(p.productType ?? '');
+    setPPodProvider(p.podProvider ?? 'Printify');
+    setPPrintMethod(p.printMethod ?? 'AOP Sublimation');
+    setPDesignStatus(p.designStatus ?? 'ready');
+    setPAvailabilityStatus(p.availabilityStatus ?? 'verified_available');
+    setPAestheticTags((p.aestheticTags ?? []).join(', '));
+    setPSeasonTags((p.seasonTags ?? []).join(', '));
+    setPCampaignTags((p.campaignTags ?? []).join(', '));
+    setPAudienceTags((p.targetAudience ?? []).join(', '));
+    setPBtsSkuCode(p.btsSkuCode ?? '');
     setPVariants(
       p.variants.map((v) => ({
         id: v.id,
@@ -425,6 +474,17 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         seoTitle: pSeoTitle.trim(),
         metaDescription: pMetaDesc.trim(),
         imageAlt: pImageAlt.trim() || pTitle.trim(),
+        department: pDepartment.trim() || undefined,
+        productType: pProductType.trim() || undefined,
+        podProvider: pPodProvider.trim() || undefined,
+        printMethod: pPrintMethod.trim() || undefined,
+        designStatus: pDesignStatus,
+        availabilityStatus: pAvailabilityStatus,
+        aestheticTags: pAestheticTags.split(',').map((s) => s.trim()).filter(Boolean),
+        seasonTags: pSeasonTags.split(',').map((s) => s.trim()).filter(Boolean),
+        campaignTags: pCampaignTags.split(',').map((s) => s.trim()).filter(Boolean),
+        targetAudience: pAudienceTags.split(',').map((s) => s.trim()).filter(Boolean),
+        btsSkuCode: pBtsSkuCode.trim() || undefined,
         images: gallery.map((url, idx) => ({
           url,
           altText: pImageAlt.trim() || pTitle.trim(),
@@ -481,6 +541,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         metaDescription: cMetaDesc.trim(),
         status: cStatus,
         sortOrder: categories.length + 1,
+        kind: cKind,
+        parentId: cParentId || null,
+        h1Heading: cH1Heading.trim() || cName.trim(),
+        longSeoDescription: cLongSeo.trim(),
+        indexable: cIndexable,
       });
       flash('ok', editingCatId ? 'Category updated.' : 'Category created.');
       setEditingCatId(null);
@@ -491,6 +556,10 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setCAlt('');
       setCSeoTitle('');
       setCMetaDesc('');
+      setCH1Heading('');
+      setCLongSeo('');
+      setCParentId('');
+      setCIndexable(true);
       await loadAll();
       onCatalogChanged();
     } catch (err) {
@@ -788,6 +857,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               ['overview', 'Overview', Package],
               ['products', `Products (${products.length})`, Tag],
               ['categories', `Categories (${categories.length})`, Package],
+              ['seasonal', 'Seasonal & Campaigns', Calendar],
+              ['bts-home', 'BTS & Home CMS', Home],
               ['inventory', 'Inventory', AlertTriangle],
               ['discounts', `Discounts (${discounts.length + promos.length})`, Percent],
               ['orders', `Orders (${orders.length})`, ShoppingBag],
@@ -1061,6 +1132,65 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <input className="zc-input" value={pSizesText} onChange={(e) => setPSizesText(e.target.value)} />
                   </div>
                   <div className="zc-field">
+                    <label className="zc-label">Department</label>
+                    <select className="zc-input" value={pDepartment} onChange={(e) => setPDepartment(e.target.value)}>
+                      <option value="dresses">Dresses</option>
+                      <option value="tops">Tops</option>
+                      <option value="leggings">Leggings</option>
+                      <option value="bottoms">Bottoms</option>
+                    </select>
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Product Type</label>
+                    <input className="zc-input" value={pProductType} onChange={(e) => setPProductType(e.target.value)} placeholder="Skater Dress, Crewneck Sweatshirt..." />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">POD Provider</label>
+                    <input className="zc-input" value={pPodProvider} onChange={(e) => setPPodProvider(e.target.value)} placeholder="Printify / Printful" />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Print Method</label>
+                    <input className="zc-input" value={pPrintMethod} onChange={(e) => setPPrintMethod(e.target.value)} placeholder="AOP Sublimation / DTG" />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Design Status</label>
+                    <select className="zc-input" value={pDesignStatus} onChange={(e) => setPDesignStatus(e.target.value as 'ready' | 'in_design' | 'planned' | 'hold')}>
+                      <option value="ready">Ready</option>
+                      <option value="in_design">In Design</option>
+                      <option value="planned">Planned</option>
+                      <option value="hold">Hold</option>
+                    </select>
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Availability Status</label>
+                    <select className="zc-input" value={pAvailabilityStatus} onChange={(e) => setPAvailabilityStatus(e.target.value as AvailabilityStatus)}>
+                      <option value="verified_available">Verified Available</option>
+                      <option value="alternative_available">Alternative Available</option>
+                      <option value="awaiting_verification">Awaiting Verification</option>
+                      <option value="unavailable">Unavailable</option>
+                    </select>
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Aesthetic Tags (comma-separated)</label>
+                    <input className="zc-input" value={pAestheticTags} onChange={(e) => setPAestheticTags(e.target.value)} placeholder="dark-academia, cottagecore" />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Season Tags (comma-separated)</label>
+                    <input className="zc-input" value={pSeasonTags} onChange={(e) => setPSeasonTags(e.target.value)} placeholder="spring, summer, fall, winter" />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Campaign Tags (comma-separated)</label>
+                    <input className="zc-input" value={pCampaignTags} onChange={(e) => setPCampaignTags(e.target.value)} placeholder="back-to-school, halloween" />
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">BTS SKU Code (optional)</label>
+                    <input className="zc-input" value={pBtsSkuCode} onChange={(e) => setPBtsSkuCode(e.target.value)} placeholder="BTS-DR-03" />
+                  </div>
+                  <div className="zc-field zc-field--full">
+                    <label className="zc-label">Target Audience (comma-separated)</label>
+                    <input className="zc-input" value={pAudienceTags} onChange={(e) => setPAudienceTags(e.target.value)} placeholder="Teachers, Librarians, College Students" />
+                  </div>
+                  <div className="zc-field">
                     <label className="zc-label">SEO Title</label>
                     <input className="zc-input" value={pSeoTitle} onChange={(e) => setPSeoTitle(e.target.value)} />
                   </div>
@@ -1162,6 +1292,42 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               </form>
             )}
 
+            {productDemoSummary && (
+              <div
+                className="zc-card-panel"
+                style={{
+                  marginBottom: 18,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  background: 'var(--zc-lilac)',
+                }}
+              >
+                <div style={{ fontSize: '0.88rem', color: 'var(--zc-ink)' }}>
+                  <strong>Catalog Source:</strong>{' '}
+                  {productStorageMode === 'supabase' ? 'Supabase Live Database' : 'Local JSON Store (data/zebra-store.json)'}
+                  <span style={{ color: 'var(--zc-muted)', marginLeft: 10 }}>
+                    No records are deleted automatically.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <span className="zc-state-tag zc-state-tag--ready">
+                    Genuine: {productDemoSummary.genuineProductCount}
+                  </span>
+                  <span className="zc-state-tag zc-state-tag--hold">
+                    Flagged Demo/Seed: {productDemoSummary.explicitDemoCount}
+                  </span>
+                  {productDemoSummary.unflaggedSeedMatchCount > 0 && (
+                    <span className="zc-state-tag zc-state-tag--in_design">
+                      Unflagged Seed Match: {productDemoSummary.unflaggedSeedMatchCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="zc-card-panel">
               <div className="zc-table-wrap">
                 <table className="zc-table">
@@ -1169,6 +1335,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <tr>
                       <th>Product</th>
                       <th>SKU</th>
+                      <th>Source</th>
                       <th>Price</th>
                       <th>Stock</th>
                       <th>Status</th>
@@ -1176,11 +1343,33 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     </tr>
                   </thead>
                   <tbody>
-                    {products.map((p) => (
+                    {products.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: 'var(--zc-muted)' }}>
+                          No products found in the active database.
+                        </td>
+                      </tr>
+                    ) : products.map((p) => (
                       <tr key={p.id}>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <img src={p.image} alt={p.imageAlt} className="zc-admin-thumb" />
+                            {p.image ? (
+                              <img src={p.image} alt={p.imageAlt} className="zc-admin-thumb" />
+                            ) : (
+                              <div
+                                className="zc-admin-thumb"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  background: 'var(--zc-surface-card)',
+                                  color: 'var(--zc-muted)',
+                                  fontSize: '0.65rem',
+                                }}
+                              >
+                                N/A
+                              </div>
+                            )}
                             <div>
                               <strong>{p.title}</strong>
                               <div style={{ fontSize: '0.78rem', color: 'var(--zc-muted)' }}>
@@ -1190,6 +1379,21 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                           </div>
                         </td>
                         <td><code>{p.sku}</code></td>
+                        <td>
+                          {p.isDemo ? (
+                            <span className="zc-state-tag zc-state-tag--hold">Demo / Seed</span>
+                          ) : p.seedAuditMatch ? (
+                            <span className="zc-state-tag zc-state-tag--in_design" title="Matches an ID from server/seedData.ts without an explicit flag">
+                              Seed Match
+                            </span>
+                          ) : p.dataSource === 'provider' ? (
+                            <span className="zc-state-tag zc-state-tag--ready">Provider</span>
+                          ) : p.dataSource === 'admin' ? (
+                            <span className="zc-state-tag zc-state-tag--ready">Admin</span>
+                          ) : (
+                            <span className="zc-state-tag zc-state-tag--planned">Database</span>
+                          )}
+                        </td>
                         <td>
                           <strong>{formatUsd(p.price)}</strong>
                           {p.discountSavings > 0 && (
@@ -1274,6 +1478,27 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 <input className="zc-input" placeholder="Image ALT text" value={cAlt} onChange={(e) => setCAlt(e.target.value)} />
                 <input className="zc-input" placeholder="SEO title" value={cSeoTitle} onChange={(e) => setCSeoTitle(e.target.value)} />
                 <input className="zc-input" placeholder="Meta description" value={cMetaDesc} onChange={(e) => setCMetaDesc(e.target.value)} />
+                <select className="zc-input" value={cKind} onChange={(e) => setCKind(e.target.value as CollectionKind)}>
+                  <option value="department">Department</option>
+                  <option value="product_type">Product Type</option>
+                  <option value="style">Style / Aesthetic</option>
+                  <option value="audience">Audience</option>
+                  <option value="season">Season (Evergreen)</option>
+                  <option value="campaign">Campaign (Temporary)</option>
+                  <option value="occasion">Occasion</option>
+                </select>
+                <select className="zc-input" value={cParentId} onChange={(e) => setCParentId(e.target.value)}>
+                  <option value="">No Parent (Top Level)</option>
+                  {categories.filter((x) => x.kind === 'department').map((d) => (
+                    <option key={d.id} value={d.id}>Parent: {d.name}</option>
+                  ))}
+                </select>
+                <input className="zc-input" placeholder="H1 Heading (optional)" value={cH1Heading} onChange={(e) => setCH1Heading(e.target.value)} />
+                <textarea className="zc-textarea" style={{ minHeight: 74 }} placeholder="Long SEO description (shown below product grid)" value={cLongSeo} onChange={(e) => setCLongSeo(e.target.value)} />
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: '0.88rem' }}>
+                  <input type="checkbox" checked={cIndexable} onChange={(e) => setCIndexable(e.target.checked)} />
+                  Allow search indexing (when active &amp; has products)
+                </label>
                 <select className="zc-input" value={cStatus} onChange={(e) => setCStatus(e.target.value as ProductStatus)}>
                   <option value="published">Published</option>
                   <option value="draft">Draft</option>
@@ -1332,6 +1557,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                                 setCSeoTitle(c.seoTitle);
                                 setCMetaDesc(c.metaDescription);
                                 setCStatus(c.status);
+                                setCKind(c.kind ?? 'style');
+                                setCParentId(c.parentId ?? '');
+                                setCH1Heading(c.h1Heading ?? '');
+                                setCLongSeo(c.longSeoDescription ?? '');
+                                setCIndexable(c.indexable !== false);
                               }}
                             >
                               <Edit3 size={15} />
@@ -1708,6 +1938,52 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               )}
             </div>
           </div>
+        )}
+
+        {/* SEASONAL & CAMPAIGNS */}
+        {tab === 'seasonal' && (
+          <AdminSeasonalPanel
+            categories={categories}
+            activeRegion={settings?.activeSeasonRegion || 'US'}
+            onChangeRegion={async (region) => {
+              if (!settings) return;
+              try {
+                await adminApi.saveSettings({
+                  storeName: settings.storeName,
+                  flatShippingRate: Number(settings.flatShippingRate),
+                  freeShippingThreshold: Number(settings.freeShippingThreshold),
+                  defaultTaxRate: Number(settings.defaultTaxRate),
+                  lowStockThreshold: Number(settings.lowStockThreshold),
+                  enforceUsGeoRestriction: settings.enforceUsGeoRestriction,
+                  supportEmail: settings.supportEmail,
+                  activeSeasonRegion: region,
+                });
+                flash('ok', `Active seasonal calendar set to ${region}.`);
+                await loadAll();
+                onCatalogChanged();
+              } catch (err) {
+                flash('error', err instanceof Error ? err.message : 'Unable to update region.');
+              }
+            }}
+            onRefresh={async () => {
+              await loadAll();
+              onCatalogChanged();
+            }}
+            onFlash={flash}
+          />
+        )}
+
+        {/* BTS MATRIX & HOMEPAGE CMS */}
+        {tab === 'bts-home' && homeContent && (
+          <AdminBtsAndHomePanel
+            btsMatrix={btsMatrix}
+            homeContent={homeContent}
+            onRefresh={async () => {
+              await loadAll();
+              onCatalogChanged();
+            }}
+            onFlash={flash}
+          />
         )}
 
         {/* SETTINGS */}

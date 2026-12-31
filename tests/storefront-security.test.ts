@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialSeedState } from '../server/seedData.ts';
-import { buildServerQuote, evaluatePromoCode } from '../server/pricing.ts';
+import { buildServerQuote, evaluatePromoCode, hydrateProduct } from '../server/pricing.ts';
+import {
+  isCustomerFacingProduct,
+  isExplicitDemoProduct,
+} from '../server/taxonomy.ts';
 import {
   hashPassword,
   isSafeUrl,
@@ -67,11 +71,25 @@ test('isSafeUrl permits only relative root paths and http/https URLs', () => {
   assert.equal(isSafeUrl('//evil.example.com/payload.js'), false);
 });
 
-test('server checkout quote excludes draft categories and computes US totals accurately', () => {
+test('server checkout quote blocks demo/seed products and draft categories, and computes US totals for genuine products', () => {
   const state = createInitialSeedState();
   const prod = state.products[0];
   const variant = state.product_variants.find((v) => v.product_id === prod.id && v.is_active);
   assert.ok(variant);
+
+  // Explicit demo/seed product must be rejected from checkout quotes
+  const demoBlocked = buildServerQuote(
+    state,
+    [{ variantId: variant.id, quantity: 1 }],
+    'CA',
+    MOCK_PROVIDERS,
+  );
+  assert.equal(demoBlocked.quote, null);
+  assert.ok(demoBlocked.error);
+
+  // Convert test copy to genuine admin-created product
+  prod.is_demo = false;
+  prod.data_source = 'admin';
 
   const quoteRes = buildServerQuote(
     state,
@@ -153,4 +171,40 @@ test('SEO helpers sanitize hosts, omit draft URLs from sitemap, and noindex priv
     '<html><head><!--SSR_SEO_HEAD--><title>Default</title><!--/SSR_SEO_HEAD--></head><body><!--SSR_SEO_NOSCRIPT--></body></html>';
   const adminHtml = injectSeoIntoHtml(template, '/admin', state, 'shop.zebracreation.us', 'https');
   assert.match(adminHtml, /<meta name="robots" content="noindex, nofollow" \/>/);
+});
+
+test('explicit demo/seed flags exclude demo products from storefront and sitemap without demo image fallbacks', () => {
+  const state = createInitialSeedState();
+  assert.ok(state.products.length > 0);
+  for (const p of state.products) {
+    assert.equal(p.is_demo, true);
+    assert.equal(p.data_source, 'seed');
+    assert.equal(isExplicitDemoProduct(p), true);
+  }
+
+  const publishedCategoryIds = new Set(
+    state.categories.filter((c) => c.status === 'published').map((c) => c.id),
+  );
+  const demoSitemap = buildSitemapXml(state, 'shop.zebracreation.us', 'https');
+  assert.equal(demoSitemap.includes('/products/'), false);
+
+  // Genuine product with no image must not receive a hardcoded demo image URL
+  const genuine = {
+    ...state.products[0],
+    id: 'real-admin-1',
+    slug: 'genuine-admin-dress',
+    is_demo: false,
+    data_source: 'admin' as const,
+  };
+  assert.equal(isExplicitDemoProduct(genuine), false);
+  assert.equal(isCustomerFacingProduct(genuine, publishedCategoryIds), true);
+
+  const hydrated = hydrateProduct(genuine, [], [], [], [], state.categories);
+  assert.equal(hydrated.image, '');
+  assert.equal(hydrated.isDemo, false);
+  assert.equal(hydrated.dataSource, 'admin');
+
+  state.products.push(genuine);
+  const liveSitemap = buildSitemapXml(state, 'shop.zebracreation.us', 'https');
+  assert.equal(liveSitemap.includes('/products/genuine-admin-dress'), true);
 });

@@ -57,6 +57,26 @@ export interface DiscountRule {
   createdAt: string;
 }
 
+export type CollectionKind =
+  | 'department'
+  | 'product_type'
+  | 'style'
+  | 'audience'
+  | 'season'
+  | 'campaign'
+  | 'occasion';
+
+export type AvailabilityStatus =
+  | 'verified_available'
+  | 'alternative_available'
+  | 'unavailable'
+  | 'awaiting_verification';
+
+export interface CategoryFaq {
+  question: string;
+  answer: string;
+}
+
 export interface CategoryRecord {
   id: string;
   slug: string;
@@ -70,6 +90,24 @@ export interface CategoryRecord {
   status: ProductStatus;
   sortOrder: number;
   productCount?: number;
+  kind?: CollectionKind;
+  parentId?: string | null;
+  h1Heading?: string;
+  longSeoDescription?: string;
+  featuredProductIds?: string[];
+  relatedCollections?: string[];
+  relatedDepartments?: string[];
+  faqs?: CategoryFaq[];
+  indexable?: boolean;
+  effectiveIndexable?: boolean;
+  isFeatured?: boolean;
+  isActiveNow?: boolean;
+  scheduleStart?: string | null;
+  scheduleEnd?: string | null;
+  region?: string;
+  seasonMonths?: number[];
+  campaignType?: 'evergreen_season' | 'temporary_campaign';
+  filterTags?: string[];
 }
 
 export interface Product {
@@ -102,6 +140,35 @@ export interface Product {
   status: ProductStatus;
   seoTitle: string;
   metaDescription: string;
+  department?: string;
+  podProvider?: string;
+  productType?: string;
+  printMethod?: string;
+  designStatus?: 'ready' | 'in_design' | 'planned' | 'hold';
+  availabilityStatus?: AvailabilityStatus;
+  targetAudience?: string[];
+  nicheTags?: string[];
+  aestheticTags?: string[];
+  seasonTags?: string[];
+  campaignTags?: string[];
+  occasionTags?: string[];
+  sleeveLength?: string;
+  dressLength?: string;
+  silhouette?: string;
+  fitStyle?: string;
+  neckline?: string;
+  skirtStyle?: string;
+  patternTheme?: string;
+  careInfo?: string;
+  btsSkuCode?: string;
+  launchPriority?: 'P1' | 'P2' | 'P3';
+  demandPriority?: 'High' | 'Medium-High' | 'Medium' | 'Low';
+  designTheme?: string;
+  isDemo?: boolean;
+  dataSource?: 'seed' | 'admin' | 'provider' | 'database';
+  seedAuditMatch?: boolean;
+  publishedAt?: string;
+  salesCount?: number;
 }
 
 export interface CartItem {
@@ -207,6 +274,7 @@ export interface StoreSettings {
   lowStockThreshold: number;
   enforceUsGeoRestriction: boolean;
   supportEmail: string;
+  activeSeasonRegion?: string;
 }
 
 export interface AdminOverview {
@@ -242,11 +310,25 @@ export interface AdminOverview {
 export interface CollectionMeta {
   handle: string;
   title: string;
+  h1Heading?: string;
   eyebrow: string;
   description: string;
+  longSeoDescription?: string;
   imageUrl?: string | null;
+  imageAlt?: string;
   seoTitle?: string;
   metaDescription?: string;
+  kind?: CollectionKind;
+  parentId?: string | null;
+  featuredProductIds?: string[];
+  relatedCollections?: string[];
+  relatedDepartments?: string[];
+  faqs?: CategoryFaq[];
+  isActiveNow?: boolean;
+  scheduleStart?: string | null;
+  scheduleEnd?: string | null;
+  effectiveIndexable?: boolean;
+  campaignType?: 'evergreen_season' | 'temporary_campaign';
 }
 
 export type TrackingStepState = 'complete' | 'current' | 'upcoming' | 'halted';
@@ -399,9 +481,64 @@ export interface NewsletterSubscriberRecord {
   createdAt: string;
 }
 
+export interface RegionalSeasonCalendar {
+  region: string;
+  label: string;
+  seasons: {
+    spring: number[];
+    summer: number[];
+    fall: number[];
+    winter: number[];
+  };
+  defaultCampaigns: string[];
+}
+
+export interface BtsMatrixItem {
+  code: string;
+  productType: string;
+  title: string;
+  theme: string;
+  targetAudience: string[];
+  provider: string;
+  printMethod: string;
+  designStatus: 'ready' | 'in_design' | 'planned' | 'hold';
+  availabilityStatus: AvailabilityStatus;
+  launchPriority: 'P1' | 'P2' | 'P3';
+  mappedProductSlug: string | null;
+  notes: string;
+}
+
+export interface HomeContent {
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroPrimaryCta: string;
+  heroPrimaryRoute: string;
+  heroSecondaryCta: string;
+  heroSecondaryRoute: string;
+  heroNote: string;
+  brandIntroEyebrow: string;
+  brandIntroTitle: string;
+  brandIntroText: string;
+  podInfoEyebrow: string;
+  podInfoTitle: string;
+  podInfoText: string;
+  btsFeatureEyebrow: string;
+  btsFeatureTitle: string;
+  btsFeatureText: string;
+  btsFeatureCta: string;
+  showSeasonalSection: boolean;
+  showBtsSection: boolean;
+  showNewArrivals: boolean;
+  showAestheticsSection: boolean;
+  showOccasionSection: boolean;
+}
+
 export type AppView =
   | { name: 'home' }
-  | { name: 'collection'; handle: string }
+  | { name: 'styles' }
+  | { name: 'back-to-school'; role?: string; design?: string; garment?: string }
+  | { name: 'collection'; handle: string; niche?: string; audience?: string; sub?: string }
   | { name: 'product'; handle: string }
   | { name: 'checkout' }
   | { name: 'order-confirmation'; orderNumber: string; email?: string }

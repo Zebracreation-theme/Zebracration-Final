@@ -3,8 +3,10 @@ import type { FormEvent } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Calendar,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Compass,
   FlaskConical,
   Globe,
@@ -20,6 +22,7 @@ import {
 import {
   EDITORIAL_MEDIA,
   FAQ_ITEMS,
+  LEGACY_CLIENT_REDIRECTS,
   SUBJECT_CATEGORIES,
   ZEBRA_EDIT_CATEGORIES,
 } from './data/catalog';
@@ -35,6 +38,9 @@ import { SizeGuideModal } from './components/SizeGuideModal';
 import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
+import { CollectionView } from './components/CollectionView';
+import { StyleHubView } from './components/StyleHubView';
+import { BackToSchoolView } from './components/BackToSchoolView';
 
 const CheckoutView = lazy(() =>
   import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView })),
@@ -51,6 +57,7 @@ import type {
   CategoryRecord,
   CollectionMeta,
   CustomerUser,
+  HomeContent,
   Product,
   ProductReviewSummary,
 } from './types/store';
@@ -58,6 +65,7 @@ import type {
 function CategoryIcon({ name }: { name: string }) {
   switch (name) {
     case 'dress':
+    case 'shirt':
       return <Shirt size={20} strokeWidth={1.65} />;
     case 'skirt':
       return <Sparkles size={20} strokeWidth={1.65} />;
@@ -101,7 +109,21 @@ function parseRouteFromLocation(): AppView {
   const prodMatch = path.match(/^\/products\/([^/]+)\/?$/);
   if (prodMatch) return { name: 'product', handle: decodeURIComponent(prodMatch[1]) };
   const colMatch = path.match(/^\/collections\/([^/]+)\/?$/);
-  if (colMatch) return { name: 'collection', handle: decodeURIComponent(colMatch[1]) };
+  if (colMatch) {
+    const rawSlug = decodeURIComponent(colMatch[1]);
+    const normalized = rawSlug.toLowerCase();
+    const redirected = LEGACY_CLIENT_REDIRECTS[normalized] ?? rawSlug;
+    if (redirected === 'styles') return { name: 'styles' };
+    if (redirected === 'back-to-school') {
+      return {
+        name: 'back-to-school',
+        role: params.get('role') || undefined,
+        design: params.get('design') || undefined,
+        garment: params.get('garment') || undefined,
+      };
+    }
+    return { name: 'collection', handle: redirected };
+  }
   return { name: 'home' };
 }
 
@@ -109,8 +131,18 @@ function pathForView(view: AppView): string {
   switch (view.name) {
     case 'home':
       return '/';
+    case 'styles':
+      return '/collections/styles';
+    case 'back-to-school': {
+      const sp = new URLSearchParams();
+      if (view.role) sp.set('role', view.role);
+      if (view.design) sp.set('design', view.design);
+      if (view.garment) sp.set('garment', view.garment);
+      const q = sp.toString();
+      return `/collections/back-to-school${q ? `?${q}` : ''}`;
+    }
     case 'collection':
-      return `/collections/${encodeURIComponent(view.handle)}`;
+      return `/collections/${encodeURIComponent(LEGACY_CLIENT_REDIRECTS[view.handle.toLowerCase()] ?? view.handle)}`;
     case 'product':
       return `/products/${encodeURIComponent(view.handle)}`;
     case 'checkout':
@@ -163,7 +195,11 @@ export function App() {
   const [view, setView] = useState<AppView>(() => parseRouteFromLocation());
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [homeContent, setHomeContent] = useState<HomeContent | null>(null);
+  const [hasOrderSalesData, setHasOrderSalesData] = useState(false);
+  const [currentSeason, setCurrentSeason] = useState<'spring' | 'summer' | 'fall' | 'winter'>('fall');
   const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [geoBlocked, setGeoBlocked] = useState<{ blocked: boolean; country: string }>({
     blocked: false,
     country: 'US',
@@ -191,10 +227,6 @@ export function App() {
   const [contactSubject, setContactSubject] = useState('');
   const [contactMessage, setContactMessage] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
-  const [collectionSubjectFilter, setCollectionSubjectFilter] = useState<string>('all');
-  const [collectionSizeFilter, setCollectionSizeFilter] = useState<string>('all');
-  const [collectionInStockOnly, setCollectionInStockOnly] = useState(false);
-  const [collectionSort, setCollectionSort] = useState<'featured' | 'price-asc' | 'price-desc' | 'title-asc'>('featured');
   const [stockNotice, setStockNotice] = useState<string | null>(null);
   const [supabaseConfigured, setSupabaseConfigured] = useState(false);
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
@@ -248,15 +280,22 @@ export function App() {
   }, []);
 
   const loadCatalog = useCallback(async () => {
+    setCatalogError(null);
     try {
       const data = await storefrontApi.getCatalog();
-      setProducts(data.products);
-      setCategories(data.categories);
+      setProducts(Array.isArray(data.products) ? data.products : []);
+      setCategories(Array.isArray(data.categories) ? data.categories : []);
+      if (data.homeContent) setHomeContent(data.homeContent);
+      setHasOrderSalesData(Boolean(data.hasOrderSalesData));
+      if (data.currentSeason) setCurrentSeason(data.currentSeason);
       if (data.settings?.freeShippingThreshold > 0) {
         setFreeShippingThreshold(Number(data.settings.freeShippingThreshold));
       }
     } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to reach the product database right now.';
       console.error('Failed to load catalog:', err);
+      setCatalogError(message);
     } finally {
       setCatalogLoaded(true);
     }
@@ -366,15 +405,23 @@ export function App() {
   }, [view, loadCatalog]);
 
   const navigate = useCallback((next: AppView) => {
-    setView(next);
-    const nextUrl = pathForView(next);
+    let resolved: AppView = next;
+    if (next.name === 'collection') {
+      const mapped = LEGACY_CLIENT_REDIRECTS[next.handle.toLowerCase()];
+      if (mapped === 'styles') {
+        resolved = { name: 'styles' };
+      } else if (mapped === 'back-to-school') {
+        resolved = { name: 'back-to-school' };
+      } else if (mapped) {
+        resolved = { ...next, handle: mapped };
+      }
+    }
+    setView(resolved);
+    const nextUrl = pathForView(resolved);
     if (window.location.pathname + window.location.search !== nextUrl) {
       window.history.pushState({}, '', nextUrl);
     }
-    if (next.name === 'collection') {
-      setCollectionSubjectFilter('all');
-    }
-    if (next.name === 'product') {
+    if (resolved.name === 'product') {
       setSelectedImageIdx(0);
       setStockNotice(null);
     }
@@ -481,15 +528,51 @@ export function App() {
 
   const cartCount = useMemo(() => cart.reduce((acc, item) => acc + item.quantity, 0), [cart]);
 
-  const bestsellers = useMemo(
-    () => products.filter((p) => p.collections.includes('best-selling')).slice(0, 4),
+  const bestsellers = useMemo(() => {
+    if (!hasOrderSalesData) return [];
+    return [...products]
+      .filter((p) => (p.salesCount ?? 0) > 0)
+      .sort((a, b) => (b.salesCount ?? 0) - (a.salesCount ?? 0))
+      .slice(0, 4);
+  }, [products, hasOrderSalesData]);
+
+  const newArrivals = useMemo(
+    () =>
+      [...products]
+        .sort(
+          (a, b) =>
+            new Date(b.publishedAt ?? 0).getTime() - new Date(a.publishedAt ?? 0).getTime(),
+        )
+        .slice(0, 4),
     [products],
+  );
+
+  const seasonalCollections = useMemo(
+    () =>
+      categories
+        .filter((c) => c.kind === 'season' && c.status === 'published')
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [categories],
+  );
+
+  const activeCampaigns = useMemo(
+    () =>
+      categories
+        .filter((c) => c.kind === 'campaign' && c.status === 'published' && c.isActiveNow !== false)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [categories],
   );
 
   const occasionProducts = useMemo(
     () => products.filter((p) => p.collections.includes('event-dress')).slice(0, 6),
     [products],
   );
+
+  const visibleSubjectCategories = useMemo(() => {
+    if (!catalogLoaded || catalogError) return SUBJECT_CATEGORIES;
+    const publishedSlugs = new Set(categories.map((c) => c.slug));
+    return SUBJECT_CATEGORIES.filter((sub) => publishedSlugs.has(sub.handle));
+  }, [catalogLoaded, catalogError, categories]);
 
   const activeCollection: CollectionMeta | null = useMemo(() => {
     if (view.name !== 'collection') return null;
@@ -517,62 +600,6 @@ export function App() {
       metaDescription: found.metaDescription,
     };
   }, [view, categories]);
-
-  const activeCollectionBaseProducts = useMemo(() => {
-    if (view.name !== 'collection') return [];
-    return view.handle === 'all'
-      ? products
-      : products.filter(
-          (p) => p.category === view.handle || p.collections.includes(view.handle),
-        );
-  }, [view, products]);
-
-  const activeCollectionSizes = useMemo(() => {
-    const order = ['XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL'];
-    const sizes = new Set<string>();
-    for (const p of activeCollectionBaseProducts) {
-      for (const s of p.sizes) sizes.add(s);
-    }
-    return Array.from(sizes).sort((a, b) => {
-      const ia = order.indexOf(a);
-      const ib = order.indexOf(b);
-      if (ia >= 0 && ib >= 0) return ia - ib;
-      if (ia >= 0) return -1;
-      if (ib >= 0) return 1;
-      return a.localeCompare(b);
-    });
-  }, [activeCollectionBaseProducts]);
-
-  const activeCollectionProducts = useMemo(() => {
-    if (view.name !== 'collection') return [];
-    let list = [...activeCollectionBaseProducts];
-    if (collectionSubjectFilter !== 'all') {
-      list = list.filter((p) => p.subject === collectionSubjectFilter);
-    }
-    if (collectionSizeFilter !== 'all') {
-      list = list.filter((p) =>
-        p.variants.some((v) => v.isActive && v.size === collectionSizeFilter && (!collectionInStockOnly || v.stock > 0)),
-      );
-    }
-    if (collectionInStockOnly) {
-      list = list.filter((p) => p.totalStock > 0);
-    }
-    if (collectionSort === 'price-asc') {
-      list.sort((a, b) => a.price - b.price);
-    } else if (collectionSort === 'price-desc') {
-      list.sort((a, b) => b.price - a.price);
-    } else if (collectionSort === 'title-asc') {
-      list.sort((a, b) => a.title.localeCompare(b.title));
-    }
-    return list;
-  }, [
-    view,
-    activeCollectionBaseProducts,
-    collectionSubjectFilter,
-    collectionSizeFilter,
-    collectionInStockOnly,
-    collectionSort,
-  ]);
 
   const relatedProducts = useMemo(() => {
     if (!activeProduct) return [];
@@ -609,11 +636,27 @@ export function App() {
         activeProduct.metaDescription,
         `/products/${encodeURIComponent(activeProduct.handle)}`,
       );
+    } else if (view.name === 'styles') {
+      syncHeadSeo(
+        'Shop by Style — Curated Aesthetics & Seasonal Edits | Zebra Creation',
+        'Explore cross-department fashion aesthetics including Dark Academia, Cottagecore, Coquette, Celestial, Gothic, Boho, Preppy, Vintage & Retro, and seasonal collections.',
+        '/collections/styles',
+      );
+    } else if (view.name === 'back-to-school') {
+      syncHeadSeo(
+        'Back to School Teacher Clothing & Classroom Outfits | Zebra Creation',
+        'Shop comfortable, classroom-appropriate clothing for American teachers, librarians, and K-12 staff. Browse by role, garment type, and design theme.',
+        '/collections/back-to-school',
+      );
     } else if (view.name === 'collection' && activeCollection) {
+      const catRec = categories.find((c) => c.slug === activeCollection.handle);
+      const isNoindex =
+        view.handle !== 'all' && catRec ? catRec.effectiveIndexable === false : false;
       syncHeadSeo(
         activeCollection.seoTitle || `${activeCollection.title} | Zebra Creation`,
         activeCollection.metaDescription || activeCollection.description,
         `/collections/${encodeURIComponent(activeCollection.handle)}`,
+        isNoindex,
       );
     } else if (view.name === 'account') {
       syncHeadSeo(
@@ -637,12 +680,12 @@ export function App() {
       );
     } else if (view.name === 'home') {
       syncHeadSeo(
-        'Teacher Dresses, Skirts & Leggings | Zebra Creation',
-        'Shop retro-inspired teacher dresses, skater skirts, leggings & sweatshirts for Math, Science, English, Art & History teachers. Plus premium palazzo & evening dresses.',
+        'Women’s Fashion, Dresses, Skirts & Educator Styles | Zebra Creation',
+        'Shop print-on-demand women’s dresses, tops, leggings, skater skirts, curated aesthetics & US Back to School teacher clothing. Sizes XS–2XL, USD pricing.',
         '/',
       );
     }
-  }, [view, activeProduct, activeCollection]);
+  }, [view, activeProduct, activeCollection, categories]);
 
   const handleContactSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -677,6 +720,8 @@ export function App() {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Header
         currentView={view}
+        categories={categories}
+        currentSeason={currentSeason}
         cartCount={cartCount}
         favoritesCount={favoriteIds.length}
         onNavigate={navigate}
@@ -697,34 +742,37 @@ export function App() {
                   className="zc-hero__img"
                 />
                 <div className="zc-hero__box">
-                  <p className="zc-eyebrow">Zebra Creation</p>
-                  <h1 className="zc-heading zc-hero__title">Retro Teacher Apparel, Wear What You Teach</h1>
+                  <p className="zc-eyebrow">{homeContent?.heroEyebrow || 'Zebra Creation'}</p>
+                  <h1 className="zc-heading zc-hero__title">
+                    {homeContent?.heroTitle || 'Expressive Fashion, Made to Order'}
+                  </h1>
                   <p className="zc-hero__text">
-                    Shop vintage-inspired teacher dresses, skater skirts, 4-way stretch leggings
-                    &amp; sweatshirts for Math, Science, English, Art &amp; History teachers — plus
-                    premium palazzo &amp; evening dresses in sizes XS–2XL.
+                    {homeContent?.heroSubtitle ||
+                      'Shop women’s dresses, tops, leggings, and skater skirts across curated aesthetics — plus our dedicated Back to School educator edit in sizes XS–2XL.'}
                   </p>
                   <div className="zc-hero__actions">
                     <button
                       type="button"
                       className="zc-btn"
                       onClick={() =>
-                        navigate({ name: 'collection', handle: 'skater-dresses-zebra-creation' })
+                        navigate({
+                          name: 'collection',
+                          handle: (homeContent?.heroPrimaryRoute || 'dresses').replace(/^\/collections\//, ''),
+                        })
                       }
                     >
-                      Shop Teacher Dresses
+                      {homeContent?.heroPrimaryCta || 'Shop Dresses'}
                     </button>
                     <button
                       type="button"
                       className="zc-btn zc-btn--text"
-                      onClick={() => navigate({ name: 'collection', handle: 'all' })}
+                      onClick={() => navigate({ name: 'styles' })}
                     >
-                      Explore All Styles
+                      {homeContent?.heroSecondaryCta || 'Shop by Style'}
                     </button>
                   </div>
                   <p className="zc-hero__note">
-                    MATH &nbsp;·&nbsp; SCIENCE &nbsp;·&nbsp; ENGLISH &nbsp;·&nbsp; ART &nbsp;·&nbsp;
-                    HISTORY &nbsp;·&nbsp; XS–2XL
+                    {homeContent?.heroNote || 'DRESSES · TOPS · LEGGINGS · BOTTOMS · BACK TO SCHOOL · XS–2XL'}
                   </p>
                 </div>
               </section>
@@ -733,177 +781,313 @@ export function App() {
             {/* 2. brand_intro */}
             <section className="zc-section zc-scheme-paper">
               <div className="zc-container zc-brand-intro">
-                <p className="zc-caption">Wear What You Teach</p>
+                <p className="zc-caption">{homeContent?.brandIntroEyebrow || 'USA Fashion & Print-on-Demand'}</p>
                 <h2 className="zc-heading zc-brand-intro__title">
-                  Wear Your Subject. Own Your Classroom.
+                  {homeContent?.brandIntroTitle || 'Distinctive Prints. Everyday Wearability.'}
                 </h2>
                 <p className="zc-brand-intro__text">
-                  Retro all-over print skater dresses for real teachers — Math, Science, English,
-                  Art, History, Geography &amp; Drama prints. Dye-sublimated colors that won’t crack
-                  or fade, with a comfortable A-line fit for a full teaching day in sizes XS–2XL.
+                  {homeContent?.brandIntroText ||
+                    'Designed for American wardrobes across four core departments — Dresses, Tops, Leggings, and Bottoms — plus curated aesthetics and an independent Back to School destination for teachers and K-12 staff.'}
                 </p>
               </div>
             </section>
 
-            {/* 3. category_style_grid — Full-Bleed Lookbook Portrait Cards */}
-            <section className="zc-section zc-scheme-lilac">
-              <div className="zc-container">
-                <div className="zc-section-head zc-section-head--center">
-                  <p className="zc-eyebrow">Browse Categories</p>
-                  <h2 className="zc-heading zc-section-head__title">Shop by Style</h2>
-                  <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
-                    Subject-themed teacher dresses, high-waisted skirts, printed classroom leggings,
-                    and back-to-school crewnecks in sizes XS–2XL.
-                  </p>
-                </div>
-                <div className="zc-edit-grid">
-                  {ZEBRA_EDIT_CATEGORIES.map((cat, idx) => (
-                    <button
-                      key={cat.title}
-                      type="button"
-                      className="zc-edit-card"
-                      style={{ ['--stagger' as string]: idx }}
-                      onClick={() => navigate({ name: 'collection', handle: cat.handle })}
-                    >
-                      <img
-                        src={cat.image}
-                        alt={cat.imageAlt}
-                        loading="lazy"
-                        className="zc-edit-card__img"
-                      />
-                      <span className="zc-edit-card__scrim" aria-hidden="true" />
-                      <div className="zc-edit-card__body">
-                        <h3 className="zc-edit-card__title">{cat.title}</h3>
-                        <p className="zc-edit-card__text">{cat.text}</p>
-                        <span className="zc-edit-card__cta">
-                          <span>{cat.linkLabel}</span>
-                          <span className="zc-edit-card__arrow" aria-hidden="true">→</span>
-                        </span>
-                      </div>
+            {/* Database Connection Error / Empty Catalog Honest Notice */}
+            {catalogError && (
+              <section className="zc-section zc-scheme-paper" style={{ paddingTop: 0 }}>
+                <div className="zc-container">
+                  <div className="zc-empty-state" role="alert">
+                    <h3>Unable to load the live product catalog</h3>
+                    <p>{catalogError}</p>
+                    <button type="button" className="zc-btn zc-btn--sm" onClick={loadCatalog}>
+                      Retry Loading Catalog
                     </button>
-                  ))}
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            )}
 
-            {/* 4. bestsellers */}
-            <section className="zc-section zc-scheme-paper">
-              <div className="zc-container">
-                <div className="zc-section-head">
-                  <div>
-                    <p className="zc-eyebrow">Featured Collection</p>
-                    <h2 className="zc-heading zc-section-head__title">Teachers’ Favorites</h2>
-                    <p className="zc-section-head__desc">
-                      Bestselling subject-themed teacher skater dresses, botanical classroom outfits,
-                      and teacher gift favorites.
+            {catalogLoaded && !catalogError && products.length === 0 && (
+              <section className="zc-section zc-scheme-paper" style={{ paddingTop: 0 }}>
+                <div className="zc-container">
+                  <div className="zc-empty-state">
+                    <h3>New styles arriving soon</h3>
+                    <p>Please check back shortly to browse our latest collection.</p>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* 3. Primary Departments & Style Discovery — Full-Bleed Lookbook Portrait Cards */}
+            {(homeContent?.showAestheticsSection ?? true) && (
+              <section className="zc-section zc-scheme-lilac">
+                <div className="zc-container">
+                  <div className="zc-section-head zc-section-head--center">
+                    <p className="zc-eyebrow">Shop Departments</p>
+                    <h2 className="zc-heading zc-section-head__title">Explore the Store</h2>
+                    <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
+                      Explore our signature dresses, tops, leggings, bottoms, and curated style
+                      collections.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="zc-btn zc-btn--sm"
-                    onClick={() => navigate({ name: 'collection', handle: 'best-selling' })}
-                  >
-                    View All
-                  </button>
+                  <div className="zc-edit-grid">
+                    {ZEBRA_EDIT_CATEGORIES.map((cat, idx) => (
+                      <button
+                        key={cat.title}
+                        type="button"
+                        className="zc-edit-card"
+                        style={{ ['--stagger' as string]: idx }}
+                        onClick={() =>
+                          cat.handle === 'styles'
+                            ? navigate({ name: 'styles' })
+                            : navigate({ name: 'collection', handle: cat.handle })
+                        }
+                      >
+                        <img
+                          src={cat.image}
+                          alt={cat.imageAlt}
+                          loading="lazy"
+                          className="zc-edit-card__img"
+                        />
+                        <span className="zc-edit-card__scrim" aria-hidden="true" />
+                        <div className="zc-edit-card__body">
+                          <h3 className="zc-edit-card__title">{cat.title}</h3>
+                          <p className="zc-edit-card__text">{cat.text}</p>
+                          <span className="zc-edit-card__cta">
+                            <span>{cat.linkLabel}</span>
+                            <span className="zc-edit-card__arrow" aria-hidden="true">→</span>
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="zc-product-grid zc-product-grid--4">
-                  {bestsellers.map((product) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      isFavorite={favoriteIds.includes(product.id)}
-                      onToggleFavorite={toggleFavorite}
-                      onSelect={(handle) => navigate({ name: 'product', handle })}
-                      onQuickAdd={quickAddToCart}
-                    />
-                  ))}
-                </div>
-              </div>
-            </section>
+              </section>
+            )}
 
-            {/* 5. editorial_teacher_dresses */}
-            <section className="zc-section zc-scheme-cream">
-              <div className="zc-container zc-split">
-                <div className="zc-split__media">
-                  <img
-                    src={EDITORIAL_MEDIA.schoolDay}
-                    alt="Educator walking in a sunlit studio wearing a flowing literary print midi dress"
-                    loading="lazy"
-                  />
+            {/* 4. Conditional Best Sellers (ONLY rendered when genuine order/sales data exists!) */}
+            {hasOrderSalesData && bestsellers.length > 0 && (
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container">
+                  <div className="zc-section-head">
+                    <div>
+                      <p className="zc-eyebrow">Customer Verified</p>
+                      <h2 className="zc-heading zc-section-head__title">Best Sellers</h2>
+                      <p className="zc-section-head__desc">
+                        Ranked strictly from verified paid and fulfilled orders.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="zc-product-grid zc-product-grid--4">
+                    {bestsellers.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        isFavorite={favoriteIds.includes(product.id)}
+                        onToggleFavorite={toggleFavorite}
+                        onSelect={(handle) => navigate({ name: 'product', handle })}
+                        onQuickAdd={quickAddToCart}
+                      />
+                    ))}
+                  </div>
                 </div>
-                <div className="zc-split__content">
-                  <p className="zc-eyebrow">Real Classroom Comfort</p>
-                  <h2 className="zc-heading zc-split__title">
-                    Built for Real Hours in Real Classrooms
-                  </h2>
-                  <p className="zc-split__text">
-                    If you’re a Chemistry teacher, you should be able to wear Chemistry. If you teach
-                    literature or world history, your classroom wardrobe should celebrate it — soft,
-                    breathable fabrics with pockets across XS–2XL.
-                  </p>
-                  <button
-                    type="button"
-                    className="zc-btn"
-                    onClick={() =>
-                      navigate({ name: 'collection', handle: 'skater-dresses-zebra-creation' })
-                    }
-                  >
-                    Shop Teacher Skater Dresses
-                  </button>
+              </section>
+            )}
+
+            {/* 4b. New Arrivals (sorted by genuine publishedAt) */}
+            {(homeContent?.showNewArrivals ?? true) && newArrivals.length > 0 && (
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container">
+                  <div className="zc-section-head">
+                    <div>
+                      <p className="zc-eyebrow">Latest Releases</p>
+                      <h2 className="zc-heading zc-section-head__title">New Arrivals</h2>
+                      <p className="zc-section-head__desc">
+                        Recently published verified styles across Dresses, Tops, Leggings, and
+                        Bottoms.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--sm"
+                      onClick={() => navigate({ name: 'collection', handle: 'all' })}
+                    >
+                      View All
+                    </button>
+                  </div>
+                  <div className="zc-product-grid zc-product-grid--4">
+                    {newArrivals.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        isFavorite={favoriteIds.includes(product.id)}
+                        onToggleFavorite={toggleFavorite}
+                        onSelect={(handle) => navigate({ name: 'product', handle })}
+                        onQuickAdd={quickAddToCart}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            )}
+
+            {/* 4c. Dynamic Secondary Seasonal Collections Strip */}
+            {(homeContent?.showSeasonalSection ?? true) && seasonalCollections.length > 0 && (
+              <section className="zc-section zc-scheme-lilac">
+                <div className="zc-container">
+                  <div className="zc-section-head">
+                    <div>
+                      <p className="zc-eyebrow">
+                        <Calendar size={13} aria-hidden="true" /> Seasonal Edits
+                      </p>
+                      <h2 className="zc-heading zc-section-head__title">Shop by Season</h2>
+                      <p className="zc-section-head__desc">
+                        Fresh silhouettes and expressive prints curated for every season.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--outline zc-btn--sm"
+                      onClick={() => navigate({ name: 'styles' })}
+                    >
+                      All Styles &amp; Campaigns
+                    </button>
+                  </div>
+                  <div className="zc-season-grid">
+                    {seasonalCollections.map((season) => {
+                      const isCurrent = season.slug === currentSeason;
+                      return (
+                        <button
+                          key={season.id}
+                          type="button"
+                          className={`zc-season-card ${isCurrent ? 'zc-season-card--current' : ''}`}
+                          onClick={() => navigate({ name: 'collection', handle: season.slug })}
+                        >
+                          {season.imageUrl && (
+                            <img src={season.imageUrl} alt={season.imageAlt || season.name} loading="lazy" />
+                          )}
+                          <div className="zc-season-card__body">
+                            <div className="zc-season-card__meta">
+                              <span>{season.name}</span>
+                              {isCurrent && <span className="zc-tag-subtle">Current</span>}
+                            </div>
+                            <small className="zc-tabular">
+                              {season.productCount ?? 0} {season.productCount === 1 ? 'style' : 'styles'}
+                            </small>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeCampaigns.length > 0 && (
+                    <div className="zc-active-campaigns-bar">
+                      <span>Active Campaigns:</span>
+                      {activeCampaigns.map((camp) => (
+                        <button
+                          key={camp.id}
+                          type="button"
+                          className="zc-text-link-btn"
+                          onClick={() =>
+                            camp.slug === 'back-to-school'
+                              ? navigate({ name: 'back-to-school' })
+                              : navigate({ name: 'collection', handle: camp.slug })
+                          }
+                        >
+                          {camp.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* 5. Dedicated Back to School Feature */}
+            {(homeContent?.showBtsSection ?? true) && (
+              <section className="zc-section zc-scheme-cream">
+                <div className="zc-container zc-split">
+                  <div className="zc-split__media">
+                    <img
+                      src={EDITORIAL_MEDIA.schoolDay}
+                      alt="Educator walking in a sunlit studio wearing a flowing literary print dress"
+                      loading="lazy"
+                    />
+                  </div>
+                  <div className="zc-split__content">
+                    <p className="zc-eyebrow">
+                      {homeContent?.btsFeatureEyebrow || 'Dedicated US Educator Destination'}
+                    </p>
+                    <h2 className="zc-heading zc-split__title">
+                      {homeContent?.btsFeatureTitle || 'Back to School — Built for Real Classrooms'}
+                    </h2>
+                    <p className="zc-split__text">
+                      {homeContent?.btsFeatureText ||
+                        'Shop comfortable, expressive clothing for American teachers, librarians, and K-12 staff — organized by teaching role, garment silhouette, and classroom design theme.'}
+                    </p>
+                    <button
+                      type="button"
+                      className="zc-btn"
+                      onClick={() => navigate({ name: 'back-to-school' })}
+                    >
+                      {homeContent?.btsFeatureCta || 'Explore Back to School'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* 6. subject_categories — Couture Medallion Showcase Cards (completely distinct style) */}
-            <section className="zc-section zc-scheme-lilac">
-              <div className="zc-container">
-                <div className="zc-section-head zc-section-head--center">
-                  <p className="zc-eyebrow">Shop By Discipline</p>
-                  <h2 className="zc-heading zc-section-head__title">Shop Teacher Clothing by Subject</h2>
-                  <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
-                    Subject-specific prints for Math, Science, English, Art &amp; History educators
-                    who want to wear what they teach.
-                  </p>
-                </div>
-                <div className="zc-subject-grid">
-                  {SUBJECT_CATEGORIES.map((sub, idx) => (
-                    <button
-                      key={sub.title}
-                      type="button"
-                      className="zc-subject-card"
-                      style={{ ['--stagger' as string]: idx }}
-                      onClick={() => navigate({ name: 'collection', handle: sub.handle })}
-                    >
-                      <span className="zc-subject-card__tag">{sub.badge}</span>
-                      <div className="zc-subject-card__visual">
-                        <span className="zc-subject-card__orbit" aria-hidden="true" />
-                        <div className="zc-subject-card__frame">
-                          <img src={sub.image} alt={sub.imageAlt} loading="lazy" />
+            {visibleSubjectCategories.length > 0 && (
+              <section className="zc-section zc-scheme-lilac">
+                <div className="zc-container">
+                  <div className="zc-section-head zc-section-head--center">
+                    <p className="zc-eyebrow">Shop By Discipline</p>
+                    <h2 className="zc-heading zc-section-head__title">Shop Teacher Clothing by Subject</h2>
+                    <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
+                      Subject-specific prints for Math, Science, English, Art &amp; History educators
+                      who want to wear what they teach.
+                    </p>
+                  </div>
+                  <div className="zc-subject-grid">
+                    {visibleSubjectCategories.map((sub, idx) => (
+                      <button
+                        key={sub.title}
+                        type="button"
+                        className="zc-subject-card"
+                        style={{ ['--stagger' as string]: idx }}
+                        onClick={() => navigate({ name: 'collection', handle: sub.handle })}
+                      >
+                        <span className="zc-subject-card__tag">{sub.badge}</span>
+                        <div className="zc-subject-card__visual">
+                          <span className="zc-subject-card__orbit" aria-hidden="true" />
+                          <div className="zc-subject-card__frame">
+                            <img src={sub.image} alt={sub.imageAlt} loading="lazy" />
+                          </div>
+                          <span className="zc-subject-card__badge-icon" aria-hidden="true">
+                            <CategoryIcon name={sub.icon} />
+                          </span>
                         </div>
-                        <span className="zc-subject-card__badge-icon" aria-hidden="true">
-                          <CategoryIcon name={sub.icon} />
+                        <h3 className="zc-subject-card__title">{sub.title}</h3>
+                        <p className="zc-subject-card__text">{sub.text}</p>
+                        <span className="zc-subject-card__cta">
+                          <span>{sub.linkLabel}</span>
+                          <span className="zc-subject-card__arrow" aria-hidden="true">→</span>
                         </span>
-                      </div>
-                      <h3 className="zc-subject-card__title">{sub.title}</h3>
-                      <p className="zc-subject-card__text">{sub.text}</p>
-                      <span className="zc-subject-card__cta">
-                        <span>{sub.linkLabel}</span>
-                        <span className="zc-subject-card__arrow" aria-hidden="true">→</span>
-                      </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ textAlign: 'center', marginTop: 38 }}>
+                    <button
+                      type="button"
+                      className="zc-btn"
+                      onClick={() => navigate({ name: 'collection', handle: 'all' })}
+                    >
+                      Shop All Teacher Clothing
                     </button>
-                  ))}
+                  </div>
                 </div>
-                <div style={{ textAlign: 'center', marginTop: 38 }}>
-                  <button
-                    type="button"
-                    className="zc-btn"
-                    onClick={() => navigate({ name: 'collection', handle: 'all' })}
-                  >
-                    Shop All Teacher Clothing
-                  </button>
-                </div>
-              </div>
-            </section>
+              </section>
+            )}
 
             {/* 7. why_us */}
             <section className="zc-section zc-scheme-blush">
@@ -916,110 +1100,63 @@ export function App() {
                   />
                 </div>
                 <div className="zc-split__content zc-split__content--card">
-                  <p className="zc-eyebrow">Why Zebra Creation</p>
+                  <p className="zc-eyebrow">
+                    {homeContent?.podInfoEyebrow || 'Made to Order'}
+                  </p>
                   <h2 className="zc-heading zc-split__title">
-                    Why Teachers Choose Zebra Creation
+                    {homeContent?.podInfoTitle || 'Thoughtfully Printed for Everyday Wear'}
                   </h2>
                   <p className="zc-split__text">
-                    Zebra Creation makes retro-inspired, vintage-style teacher clothing for women
-                    educators across the USA. Subject-specific prints for{' '}
-                    <button
-                      type="button"
-                      className="zc-inline-link"
-                      onClick={() =>
-                        navigate({ name: 'collection', handle: 'math-teacher-clothing' })
-                      }
-                    >
-                      Math teachers
-                    </button>
-                    ,{' '}
-                    <button
-                      type="button"
-                      className="zc-inline-link"
-                      onClick={() =>
-                        navigate({ name: 'collection', handle: 'science-teacher-clothing' })
-                      }
-                    >
-                      Science teachers
-                    </button>
-                    ,{' '}
-                    <button
-                      type="button"
-                      className="zc-inline-link"
-                      onClick={() =>
-                        navigate({ name: 'collection', handle: 'english-teacher-clothing' })
-                      }
-                    >
-                      English teachers
-                    </button>
-                    ,{' '}
-                    <button
-                      type="button"
-                      className="zc-inline-link"
-                      onClick={() =>
-                        navigate({ name: 'collection', handle: 'art-teacher-clothing' })
-                      }
-                    >
-                      Art teachers
-                    </button>{' '}
-                    and{' '}
-                    <button
-                      type="button"
-                      className="zc-inline-link"
-                      onClick={() =>
-                        navigate({ name: 'collection', handle: 'history-teacher-clothing' })
-                      }
-                    >
-                      History teachers
-                    </button>
-                    . Plus a growing premium dress collection — palazzo sets, chiffon co-ords and
-                    evening wear.
+                    {homeContent?.podInfoText ||
+                      'Every piece is printed to order for vibrant, lasting color with less overproduction waste. All-over print dresses, skirts, and leggings feature soft dye-sublimated artwork alongside comfortable crewnecks, long-sleeves, and tanks in sizes XS–2XL.'}
                   </p>
                   <button
                     type="button"
                     className="zc-btn"
-                    onClick={() => navigate({ name: 'collection', handle: 'best-selling' })}
+                    onClick={() => navigate({ name: 'collection', handle: 'all' })}
                   >
-                    Shop All Teacher Clothing
+                    Shop All Styles
                   </button>
                 </div>
               </div>
             </section>
 
             {/* 8. premium_dress_collection */}
-            <section className="zc-section zc-scheme-paper">
-              <div className="zc-container">
-                <div className="zc-section-head">
-                  <div>
-                    <p className="zc-eyebrow">Occasionwear</p>
-                    <h2 className="zc-heading zc-section-head__title">Premium Dress Collection</h2>
-                    <p className="zc-section-head__desc">
-                      Explore celestial eveningwear, wide-leg palazzo co-ord sets, chiffon blouses,
-                      and formal evening dresses from our premium collection.
-                    </p>
+            {(homeContent?.showOccasionSection ?? true) && occasionProducts.length > 0 && (
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container">
+                  <div className="zc-section-head">
+                    <div>
+                      <p className="zc-eyebrow">Occasionwear</p>
+                      <h2 className="zc-heading zc-section-head__title">Occasion Edit</h2>
+                      <p className="zc-section-head__desc">
+                        Separate curated eveningwear featuring wide-leg palazzo sets, pleated tunics,
+                        and draped formal gowns.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--outline zc-btn--sm"
+                      onClick={() => navigate({ name: 'collection', handle: 'event-dress' })}
+                    >
+                      View Occasion Edit
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="zc-btn zc-btn--outline zc-btn--sm"
-                    onClick={() => navigate({ name: 'collection', handle: 'event-dress' })}
-                  >
-                    View Premium Collection
-                  </button>
+                  <div className="zc-product-grid zc-product-grid--4">
+                    {occasionProducts.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        isFavorite={favoriteIds.includes(product.id)}
+                        onToggleFavorite={toggleFavorite}
+                        onSelect={(handle) => navigate({ name: 'product', handle })}
+                        onQuickAdd={quickAddToCart}
+                      />
+                    ))}
+                  </div>
                 </div>
-                <div className="zc-product-grid zc-product-grid--3">
-                  {occasionProducts.map((product) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      isFavorite={favoriteIds.includes(product.id)}
-                      onToggleFavorite={toggleFavorite}
-                      onSelect={(handle) => navigate({ name: 'product', handle })}
-                      onQuickAdd={quickAddToCart}
-                    />
-                  ))}
-                </div>
-              </div>
-            </section>
+              </section>
+            )}
 
             {/* 9. faq */}
             <section className="zc-section zc-scheme-cream">
@@ -1092,184 +1229,79 @@ export function App() {
           </>
         )}
 
+        {view.name === 'styles' && (
+          <StyleHubView
+            categories={categories}
+            products={products}
+            currentSeason={currentSeason}
+            onNavigate={navigate}
+          />
+        )}
+
+        {view.name === 'back-to-school' && (
+          <BackToSchoolView
+            products={products}
+            favorites={favoriteIds}
+            initialRole={view.role}
+            initialDesign={view.design}
+            initialGarment={view.garment}
+            onToggleFavorite={toggleFavorite}
+            onNavigate={navigate}
+            onQuickAdd={quickAddToCart}
+            loading={!catalogLoaded}
+            error={catalogError}
+            onRetry={loadCatalog}
+          />
+        )}
+
         {view.name === 'collection' && (
-          <section className="zc-section zc-scheme-paper">
-            <div className="zc-container">
-              <button
-                type="button"
-                className="zc-btn zc-btn--text"
-                style={{ marginBottom: 24 }}
-                onClick={() => navigate({ name: 'home' })}
-              >
-                <ArrowLeft size={16} /> Back to Home
-              </button>
-
-              {activeCollection ? (
-                <>
-                  <div style={{ marginBottom: 34, maxWidth: 680 }}>
-                    <p className="zc-eyebrow">{activeCollection.eyebrow}</p>
-                    <h1
-                      className="zc-heading"
-                      style={{ fontSize: 'clamp(2.2rem, 4vw, 3.4rem)', marginTop: 10 }}
-                    >
-                      {activeCollection.title}
-                    </h1>
-                    <p style={{ color: 'var(--zc-muted)', marginTop: 14 }}>
-                      {activeCollection.description}
-                    </p>
-                  </div>
-
-                  {view.handle === 'all' && (
-                    <div className="zc-filter-bar" role="tablist" aria-label="Filter by subject">
-                      {['all', 'Science', 'Math', 'English', 'Art', 'History', 'Occasion Edit'].map(
-                        (subject) => (
-                          <button
-                            key={subject}
-                            type="button"
-                            className={`zc-chip ${collectionSubjectFilter === subject ? 'zc-chip--active' : ''}`}
-                            onClick={() => setCollectionSubjectFilter(subject)}
-                          >
-                            {subject === 'all' ? 'All Subjects' : subject}
-                          </button>
-                        ),
-                      )}
-                    </div>
-                  )}
-
-                  <div className="zc-collection-toolbar">
-                    <div className="zc-collection-toolbar__filters">
-                      {activeCollectionSizes.length > 0 && (
-                        <label className="zc-toolbar-field">
-                          <span>Size</span>
-                          <select
-                            className="zc-reviews__select"
-                            value={collectionSizeFilter}
-                            onChange={(e) => setCollectionSizeFilter(e.target.value)}
-                          >
-                            <option value="all">All Sizes</option>
-                            {activeCollectionSizes.map((size) => (
-                              <option key={size} value={size}>
-                                {size}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                      <label className="zc-toolbar-check">
-                        <input
-                          type="checkbox"
-                          checked={collectionInStockOnly}
-                          onChange={(e) => setCollectionInStockOnly(e.target.checked)}
-                        />
-                        <span>In stock only</span>
-                      </label>
-                      {(collectionSubjectFilter !== 'all' ||
-                        collectionSizeFilter !== 'all' ||
-                        collectionInStockOnly) && (
-                        <button
-                          type="button"
-                          className="zc-reviews__clear-filter"
-                          onClick={() => {
-                            setCollectionSubjectFilter('all');
-                            setCollectionSizeFilter('all');
-                            setCollectionInStockOnly(false);
-                          }}
-                        >
-                          Reset filters
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="zc-collection-toolbar__right">
-                      <span className="zc-tabular" style={{ fontSize: '0.84rem', color: 'var(--zc-muted)' }}>
-                        {activeCollectionProducts.length}{' '}
-                        {activeCollectionProducts.length === 1 ? 'style' : 'styles'}
-                      </span>
-                      <label className="zc-toolbar-field">
-                        <span>Sort</span>
-                        <select
-                          className="zc-reviews__select"
-                          value={collectionSort}
-                          onChange={(e) =>
-                            setCollectionSort(
-                              e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'title-asc',
-                            )
-                          }
-                        >
-                          <option value="featured">Featured</option>
-                          <option value="price-asc">Price: Low to High</option>
-                          <option value="price-desc">Price: High to Low</option>
-                          <option value="title-asc">Name: A to Z</option>
-                        </select>
-                      </label>
-                    </div>
-                  </div>
-
-                  {activeCollectionProducts.length === 0 ? (
-                    <div
-                      style={{
-                        padding: '64px 28px',
-                        borderRadius: 24,
-                        background: 'var(--zc-lilac)',
-                        textAlign: 'center',
-                      }}
-                    >
-                      <h2 className="zc-heading" style={{ fontSize: '1.8rem', marginBottom: 12 }}>
-                        No matching styles found
-                      </h2>
-                      <p style={{ color: 'var(--zc-muted)', marginBottom: 24 }}>
-                        Try clearing a filter or browse all available teacher dresses and occasionwear.
-                      </p>
-                      <button
-                        type="button"
-                        className="zc-btn"
-                        onClick={() => {
-                          setCollectionSubjectFilter('all');
-                          setCollectionSizeFilter('all');
-                          setCollectionInStockOnly(false);
-                          navigate({ name: 'collection', handle: 'all' });
-                        }}
-                      >
-                        Explore All Styles
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="zc-product-grid zc-product-grid--4">
-                      {activeCollectionProducts.map((product) => (
-                        <ProductCard
-                          key={product.id}
-                          product={product}
-                          isFavorite={favoriteIds.includes(product.id)}
-                          onToggleFavorite={toggleFavorite}
-                          onSelect={(handle) => navigate({ name: 'product', handle })}
-                          onQuickAdd={quickAddToCart}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <p style={{ color: 'var(--zc-muted)' }}>
-                  {catalogLoaded ? 'Collection not found.' : 'Loading collection...'}
-                </p>
-              )}
-            </div>
-          </section>
+          <CollectionView
+            handle={view.handle}
+            categories={categories}
+            products={products}
+            hasOrderSalesData={hasOrderSalesData}
+            favorites={favoriteIds}
+            onToggleFavorite={toggleFavorite}
+            onNavigate={navigate}
+            onQuickAdd={quickAddToCart}
+            loading={!catalogLoaded}
+            error={catalogError}
+            onRetry={loadCatalog}
+          />
         )}
 
         {view.name === 'product' && (
           <section className="zc-section zc-scheme-paper">
             <div className="zc-container">
-              <button
-                type="button"
-                className="zc-btn zc-btn--text"
-                style={{ marginBottom: 24 }}
-                onClick={() => navigate({ name: 'collection', handle: 'all' })}
-              >
-                <ArrowLeft size={16} /> Back to Collection
-              </button>
+              <nav className="zc-breadcrumb" aria-label="Breadcrumb" style={{ marginBottom: 20 }}>
+                <button type="button" onClick={() => navigate({ name: 'home' })}>Home</button>
+                <ChevronRight size={14} aria-hidden="true" />
+                {activeProduct?.department && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate({ name: 'collection', handle: activeProduct.department! })
+                      }
+                    >
+                      {activeProduct.department.charAt(0).toUpperCase() +
+                        activeProduct.department.slice(1)}
+                    </button>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </>
+                )}
+                <span aria-current="page">{activeProduct?.title ?? 'Product'}</span>
+              </nav>
 
-              {!activeProduct ? (
+              {catalogError ? (
+                <div className="zc-empty-state" role="alert">
+                  <h3>Unable to load product</h3>
+                  <p>{catalogError}</p>
+                  <button type="button" className="zc-btn zc-btn--sm" onClick={loadCatalog}>
+                    Retry Loading Product
+                  </button>
+                </div>
+              ) : !activeProduct ? (
                 <p style={{ color: 'var(--zc-muted)' }}>
                   {catalogLoaded ? 'Product not found or currently unpublished.' : 'Loading product...'}
                 </p>
@@ -1277,10 +1309,28 @@ export function App() {
                 <div className="zc-pdp">
                   <div>
                     <div className="zc-pdp__media">
-                      <img
-                        src={activeProduct.images[selectedImageIdx]?.url || activeProduct.image}
-                        alt={activeProduct.images[selectedImageIdx]?.altText || activeProduct.imageAlt || activeProduct.title}
-                      />
+                      {(activeProduct.images[selectedImageIdx]?.url || activeProduct.image) ? (
+                        <img
+                          src={activeProduct.images[selectedImageIdx]?.url || activeProduct.image}
+                          alt={activeProduct.images[selectedImageIdx]?.altText || activeProduct.imageAlt || activeProduct.title}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            minHeight: 340,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            background: 'var(--zc-surface-card)',
+                            color: 'var(--zc-muted)',
+                            fontSize: '0.9rem',
+                          }}
+                        >
+                          No product image uploaded yet
+                        </div>
+                      )}
                     </div>
                     {activeProduct.images.length > 1 && (
                       <div className="zc-pdp-thumbs">

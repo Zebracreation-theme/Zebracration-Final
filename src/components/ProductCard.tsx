@@ -1,4 +1,4 @@
-import { Heart } from 'lucide-react';
+import { Heart, ImageOff } from 'lucide-react';
 import { formatUsd } from '../lib/usStates';
 import type { Product } from '../types/store';
 
@@ -25,12 +25,28 @@ export function ProductCard({
   return (
     <article className="zc-product-card">
       <div className="zc-product-card__media" onClick={() => onSelect(product.handle)}>
-        <img
-          src={product.image}
-          alt={product.imageAlt || product.title}
-          className="zc-product-card__img"
-          loading="lazy"
-        />
+        {product.image ? (
+          <img
+            src={product.image}
+            alt={product.imageAlt || product.title}
+            className="zc-product-card__img"
+            loading="lazy"
+          />
+        ) : (
+          <div
+            className="zc-product-card__img"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'var(--zc-surface-card)',
+              color: 'var(--zc-muted)',
+            }}
+            aria-label={`No image uploaded for ${product.title}`}
+          >
+            <ImageOff size={28} aria-hidden="true" />
+          </div>
+        )}
         {isOutOfStock ? (
           <span className="zc-product-card__badge">Sold Out</span>
         ) : (
