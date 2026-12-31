@@ -13,11 +13,15 @@ import {
   Heart,
   Layers,
   LayoutGrid,
+  PackageCheck,
   Palette,
+  RotateCcw,
   Ruler,
+  ShieldCheck,
   Shirt,
   Sparkles,
   Star,
+  Truck,
 } from 'lucide-react';
 import {
   EDITORIAL_MEDIA,
@@ -41,6 +45,7 @@ import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
 import { CollectionView } from './components/CollectionView';
 import { StyleHubView } from './components/StyleHubView';
 import { BackToSchoolView } from './components/BackToSchoolView';
+import { PaymentMethodsStrip } from './components/PaymentMethodsStrip';
 
 const CheckoutView = lazy(() =>
   import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView })),
@@ -822,6 +827,81 @@ export function App() {
                 </div>
               </section>
             </div>
+
+            {/* 1b. USA Shipping & Fulfillment Guarantee Strip */}
+            <section className="zc-trust-wrap" aria-label="United States shipping and fulfillment guarantees">
+              <div className="zc-trust-strip">
+                <button
+                  type="button"
+                  className="zc-trust-item"
+                  onClick={() => navigate({ name: 'policy', handle: 'shipping-policy' })}
+                >
+                  <span className="zc-trust-item__icon" aria-hidden="true">
+                    <Truck size={19} strokeWidth={1.75} />
+                  </span>
+                  <span className="zc-trust-item__copy">
+                    <span className="zc-trust-item__title">
+                      Free US Shipping $
+                      {Number.isInteger(freeShippingThreshold)
+                        ? freeShippingThreshold
+                        : freeShippingThreshold.toFixed(2)}
+                      +
+                    </span>
+                    <span className="zc-trust-item__sub">
+                      Tracked delivery across all 50 US states
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="zc-trust-item"
+                  onClick={() => navigate({ name: 'policy', handle: 'shipping-policy' })}
+                >
+                  <span className="zc-trust-item__icon" aria-hidden="true">
+                    <PackageCheck size={19} strokeWidth={1.75} />
+                  </span>
+                  <span className="zc-trust-item__copy">
+                    <span className="zc-trust-item__title">2–4 Business Day Prep</span>
+                    <span className="zc-trust-item__sub">
+                      Made to order &amp; quality-checked before dispatch
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="zc-trust-item"
+                  onClick={() => navigate({ name: 'policy', handle: 'refund-policy' })}
+                >
+                  <span className="zc-trust-item__icon" aria-hidden="true">
+                    <RotateCcw size={19} strokeWidth={1.75} />
+                  </span>
+                  <span className="zc-trust-item__copy">
+                    <span className="zc-trust-item__title">30-Day US Returns</span>
+                    <span className="zc-trust-item__sub">
+                      Easy size exchanges on unworn garments
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="zc-trust-item"
+                  onClick={() => navigate({ name: 'policy', handle: 'privacy-policy' })}
+                >
+                  <span className="zc-trust-item__icon" aria-hidden="true">
+                    <ShieldCheck size={19} strokeWidth={1.75} />
+                  </span>
+                  <span className="zc-trust-item__copy">
+                    <span className="zc-trust-item__title">Protected USD Checkout</span>
+                    <span className="zc-trust-item__sub">
+                      Encrypted Stripe, PayPal &amp; Payoneer payments
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </section>
 
             {/* 2. brand_intro */}
             <section className="zc-section zc-scheme-paper">
@@ -1619,9 +1699,17 @@ export function App() {
                       </button>
                     </div>
 
+                    <div className="zc-pdp-pay-box">
+                      <PaymentMethodsStrip
+                        label="Guaranteed Safe Checkout · USD ($)"
+                        align="left"
+                        showLock
+                      />
+                    </div>
+
                     <div
                       style={{
-                        marginTop: 32,
+                        marginTop: 24,
                         borderTop: '1px solid var(--zc-line)',
                         paddingTop: 22,
                         display: 'flex',

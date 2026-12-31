@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { PackageSearch, ArrowRight } from 'lucide-react';
 import { storefrontApi } from '../lib/api';
+import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type { AppView } from '../types/store';
 
 interface FooterProps {
@@ -119,6 +121,25 @@ export function Footer({ onNavigate }: FooterProps) {
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'privacy-policy' })}>Privacy Policy</button></li>
             </ul>
           </div>
+        </div>
+
+        <div className="zc-footer__utility">
+          <button
+            type="button"
+            className="zc-footer__track"
+            onClick={() => onNavigate({ name: 'account' })}
+          >
+            <span className="zc-footer__track-icon" aria-hidden="true">
+              <PackageSearch size={19} strokeWidth={1.75} />
+            </span>
+            <span className="zc-footer__track-copy">
+              <strong>Track Your Order</strong>
+              <span>Live US carrier updates &amp; fulfillment status</span>
+            </span>
+            <ArrowRight size={16} className="zc-footer__track-arrow" aria-hidden="true" />
+          </button>
+
+          <PaymentMethodsStrip label="Accepted Payment Methods" align="right" compact />
         </div>
 
         <div className="zc-footer__bottom">

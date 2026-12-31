@@ -1,5 +1,6 @@
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { formatUsd } from '../lib/usStates';
+import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type { CartItem, Product } from '../types/store';
 
 interface CartDrawerProps {
@@ -240,6 +241,9 @@ export function CartDrawer({
             >
               Check Out
             </button>
+            <div style={{ marginTop: 14 }}>
+              <PaymentMethodsStrip label="Secure Checkout · USD ($)" showLock compact />
+            </div>
           </div>
         )}
       </aside>

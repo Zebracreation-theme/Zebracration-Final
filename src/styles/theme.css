@@ -568,6 +568,92 @@ summary:focus-visible {
   text-align: center;
 }
 
+/* USA Shipping & Fulfillment Guarantee Strip */
+.zc-trust-wrap {
+  padding: 16px 28px 0;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+.zc-trust-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid rgba(148, 30, 118, 0.14);
+  border-radius: 20px;
+  background: var(--zc-paper);
+  box-shadow: 0 10px 28px rgba(67, 42, 61, 0.05);
+  overflow: hidden;
+}
+
+.zc-trust-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 22px;
+  border: 0;
+  border-right: 1px solid rgba(148, 30, 118, 0.1);
+  background: transparent;
+  color: var(--zc-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.18s ease;
+}
+
+.zc-trust-item:last-child {
+  border-right: 0;
+}
+
+.zc-trust-item:hover,
+.zc-trust-item:focus-visible {
+  background: #ffffff;
+}
+
+.zc-trust-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--zc-lilac);
+  color: var(--zc-primary);
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.zc-trust-item:hover .zc-trust-item__icon,
+.zc-trust-item:focus-visible .zc-trust-item__icon {
+  background: var(--zc-primary);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.zc-trust-item__copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.zc-trust-item__title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--zc-ink);
+  transition: color 0.18s ease;
+}
+
+.zc-trust-item:hover .zc-trust-item__title,
+.zc-trust-item:focus-visible .zc-trust-item__title {
+  color: var(--zc-primary);
+}
+
+.zc-trust-item__sub {
+  margin-top: 2px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: #5b5059;
+}
+
 /* Section Color Schemes */
 .zc-section {
   padding: clamp(52px, 6.5vw, 84px) 0;
@@ -1424,6 +1510,160 @@ summary:focus-visible {
   resize: vertical;
 }
 
+.zc-footer__utility {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--zc-line);
+}
+
+.zc-footer__track {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px 10px 10px;
+  border: 1px solid rgba(148, 30, 118, 0.16);
+  border-radius: 14px;
+  background: var(--zc-paper);
+  color: var(--zc-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+}
+
+.zc-footer__track:hover,
+.zc-footer__track:focus-visible {
+  border-color: rgba(148, 30, 118, 0.4);
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.zc-footer__track-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--zc-lilac);
+  color: var(--zc-primary);
+  flex-shrink: 0;
+}
+
+.zc-footer__track:hover .zc-footer__track-icon {
+  background: var(--zc-primary);
+  color: #ffffff;
+}
+
+.zc-footer__track-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.zc-footer__track-copy strong {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--zc-ink);
+}
+
+.zc-footer__track-copy span {
+  font-size: 0.76rem;
+  color: var(--zc-muted);
+}
+
+.zc-footer__track-arrow {
+  color: var(--zc-primary);
+  margin-left: 4px;
+  transition: transform 0.2s ease;
+}
+
+.zc-footer__track:hover .zc-footer__track-arrow {
+  transform: translateX(3px);
+}
+
+/* Payment Method Strip & Badges */
+.zc-pay-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zc-pay-strip--left {
+  align-items: flex-start;
+}
+
+.zc-pay-strip--center {
+  align-items: center;
+}
+
+.zc-pay-strip--right {
+  align-items: flex-end;
+}
+
+.zc-pay-strip__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--zc-muted);
+}
+
+.zc-pay-strip__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.zc-pay-strip--center .zc-pay-strip__list {
+  justify-content: center;
+}
+
+.zc-pay-strip--right .zc-pay-strip__list {
+  justify-content: flex-end;
+}
+
+.zc-pay-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 44px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(23, 20, 23, 0.12);
+  box-shadow: 0 1px 2px rgba(23, 20, 23, 0.04);
+}
+
+.zc-pay-strip--compact .zc-pay-badge {
+  height: 25px;
+  min-width: 40px;
+  padding: 0 6px;
+}
+
+.zc-pay-badge--amex {
+  background: #2E77BC;
+  border-color: #2E77BC;
+}
+
+.zc-pdp-pay-box {
+  margin-top: 16px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: var(--zc-surface-card);
+  border: 1px solid var(--zc-line);
+}
+
 .zc-footer__bottom {
   display: flex;
   flex-wrap: wrap;
@@ -1661,6 +1901,15 @@ summary:focus-visible {
   .zc-product-grid--3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .zc-trust-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .zc-trust-item:nth-child(2n) {
+    border-right: 0;
+  }
+  .zc-trust-item:nth-child(-n + 2) {
+    border-bottom: 1px solid rgba(148, 30, 118, 0.1);
+  }
   .zc-footer__grid {
     grid-template-columns: 1fr 1fr;
   }
@@ -1695,8 +1944,21 @@ summary:focus-visible {
   .zc-container {
     padding: 0 18px;
   }
-  .zc-hero-wrap {
+  .zc-hero-wrap,
+  .zc-trust-wrap {
     padding: 12px 12px 0;
+  }
+  .zc-trust-strip {
+    grid-template-columns: 1fr;
+    border-radius: 16px;
+  }
+  .zc-trust-item {
+    padding: 14px 16px;
+    border-right: 0;
+    border-bottom: 1px solid rgba(148, 30, 118, 0.1);
+  }
+  .zc-trust-item:last-child {
+    border-bottom: 0;
   }
   .zc-hero {
     flex-direction: column;
@@ -1798,6 +2060,23 @@ summary:focus-visible {
   .zc-footer__grid {
     grid-template-columns: 1fr;
     gap: 28px;
+  }
+  .zc-footer__utility {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .zc-footer__track {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .zc-footer__track-arrow {
+    margin-left: auto;
+  }
+  .zc-pay-strip--right {
+    align-items: flex-start;
+  }
+  .zc-pay-strip--right .zc-pay-strip__list {
+    justify-content: flex-start;
   }
   .zc-newsletter-form {
     flex-direction: column;

@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { ArrowLeft, CreditCard, Lock, ShieldCheck, Wallet } from 'lucide-react';
 import { storefrontApi } from '../lib/api';
 import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
+import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type { CartItem, CheckoutQuote, CustomerUser, PaymentMethod } from '../types/store';
 
 interface CheckoutViewProps {
@@ -428,9 +429,12 @@ export function CheckoutView({
                   ? 'Creating Secure Payment Session...'
                   : `Pay ${quote ? formatUsd(quote.totalAmount) : ''} USD`}
               </button>
+              <div style={{ marginTop: 16 }}>
+                <PaymentMethodsStrip label="Protected USD Checkout" showLock />
+              </div>
               <p
                 style={{
-                  margin: '12px 0 0',
+                  margin: '10px 0 0',
                   fontSize: '0.78rem',
                   color: 'var(--zc-muted)',
                   textAlign: 'center',
