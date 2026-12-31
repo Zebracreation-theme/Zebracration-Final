@@ -120,7 +120,7 @@ export const storefrontApi = {
         body: JSON.stringify({ orderId, paypalOrderId }),
       },
     ),
-  lookupOrder: (orderNumber: string, email?: string) =>
+  lookupOrder: (orderNumber: string, email: string) =>
     apiFetch<{
       orderNumber: string;
       paymentStatus: string;
@@ -129,11 +129,10 @@ export const storefrontApi = {
       currency: string;
       paymentMethod: string;
       createdAt: string;
-    }>(
-      `/api/orders/lookup?orderNumber=${encodeURIComponent(orderNumber)}${
-        email ? `&email=${encodeURIComponent(email)}` : ''
-      }`,
-    ),
+    }>('/api/orders/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ orderNumber, email }),
+    }),
 };
 
 export const adminApi = {
