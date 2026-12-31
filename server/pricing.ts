@@ -159,7 +159,8 @@ export function hydrateProduct(
         regularPrice: Number(v.regular_price),
         salePrice: v.sale_price !== null ? Number(v.sale_price) : null,
         isActive: v.is_active,
-        stock: inv ? inv.quantity_available : 0,
+        stock: inv ? Math.max(0, inv.quantity_available - (inv.quantity_reserved ?? 0)) : 0,
+        reserved: inv ? Number(inv.quantity_reserved ?? 0) : 0,
         lowStockThreshold: inv ? inv.low_stock_threshold : 5,
       };
     });
@@ -279,7 +280,7 @@ export function buildServerQuote(
       return { quote: null, error: 'One or more products are currently unavailable.' };
     }
     const inv = invMap.get(variant.id);
-    const available = inv ? inv.quantity_available : 0;
+    const available = inv ? Math.max(0, inv.quantity_available - (inv.quantity_reserved ?? 0)) : 0;
     if (available < qty) {
       return {
         quote: null,
