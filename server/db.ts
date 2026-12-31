@@ -460,12 +460,35 @@ export async function updateProductStatus(id: string, status: 'draft' | 'publish
   const now = new Date().toISOString();
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
+    const { data: existingRow, error: lookupErr } = await sb
+      .from('products')
+      .select('id, published_at')
+      .eq('id', id)
+      .maybeSingle();
+    assertNoDbError('products (status lookup)', lookupErr);
+    if (!existingRow) return null;
+
+    const patch: Record<string, unknown> = { status, updated_at: now };
+    if (status === 'published' && !(existingRow as { published_at?: string | null }).published_at) {
+      patch.published_at = now;
+    }
+
     const { data, error } = await sb
       .from('products')
-      .update({ status, updated_at: now })
+      .update(patch)
       .eq('id', id)
       .select()
       .maybeSingle();
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const retry = await sb
+        .from('products')
+        .update({ status, updated_at: now })
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+      assertNoDbError('products (update status retry)', retry.error);
+      return retry.data ? normalizeProduct(retry.data as DbProduct) : null;
+    }
     assertNoDbError('products (update status)', error);
     return data ? normalizeProduct(data as DbProduct) : null;
   }
@@ -473,6 +496,9 @@ export async function updateProductStatus(id: string, status: 'draft' | 'publish
     const prod = state.products.find((p) => p.id === id);
     if (!prod) return null;
     prod.status = status;
+    if (status === 'published' && !prod.published_at) {
+      prod.published_at = now;
+    }
     prod.updated_at = now;
     return prod;
   });

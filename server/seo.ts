@@ -1,4 +1,4 @@
-import { escapeHtml, escapeXml, sanitizeOriginParts } from './security.ts';
+import { escapeHtml, escapeXml, isSafeUrl, sanitizeOriginParts } from './security.ts';
 import { hydrateCategory, hydrateProduct } from './pricing.ts';
 import {
   computeRealProductSales,
@@ -6,8 +6,10 @@ import {
   isCollectionActiveNow,
   isCollectionIndexable,
   isCustomerFacingProduct,
+  isExplicitDemoProduct,
 } from './taxonomy.ts';
-import type { LocalStoreState } from './types.ts';
+import type { DbCategory, DbProduct, LocalStoreState } from './types.ts';
+import type { ProductCrawlReadiness } from '../src/types/store.ts';
 
 const HOME_SEO_TITLE = 'Women’s Fashion, Dresses, Skirts & Educator Styles | Zebra Creation';
 const HOME_SEO_DESCRIPTION =
@@ -64,12 +66,93 @@ const BTS_FAQS = [
   },
 ];
 
-function resolveBaseUrl(reqHost: string | undefined, proto: string | undefined): string {
+const POLICY_SEO_MAP: Record<string, { title: string; h1: string; description: string }> = {
+  'shipping-policy': {
+    title: 'US Shipping Policy & Delivery Timelines | Zebra Creation',
+    h1: 'US Shipping Policy',
+    description:
+      'Print-on-demand production and US shipping timelines, flat-rate USD shipping, and free shipping thresholds at Zebra Creation.',
+  },
+  'refund-policy': {
+    title: 'Returns, Exchanges & Refund Policy | Zebra Creation',
+    h1: 'Refund & Return Policy',
+    description:
+      'Learn about Zebra Creation returns, size exchanges, damaged-item replacements, and USD refund timelines for US orders.',
+  },
+  'privacy-policy': {
+    title: 'Privacy Policy & Customer Data Protection | Zebra Creation',
+    h1: 'Privacy Policy',
+    description:
+      'How Zebra Creation protects customer accounts, checkout details, and order records across the United States.',
+  },
+};
+
+export function resolveBaseUrl(reqHost: string | undefined, proto: string | undefined): string {
   const configured = process.env.APP_URL?.trim();
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured.replace(/\/+$/, '');
   }
   return sanitizeOriginParts(proto, reqHost, Number(process.env.PORT) || 3000);
+}
+
+function sortNewestFirst(products: DbProduct[]): DbProduct[] {
+  return [...products].sort((a, b) => {
+    const tA = new Date(a.published_at || a.updated_at || a.created_at).getTime() || 0;
+    const tB = new Date(b.published_at || b.updated_at || b.created_at).getTime() || 0;
+    return tB - tA;
+  });
+}
+
+function renderDepartmentNavHtml(): string {
+  return `<nav aria-label="Primary Store Navigation">
+        <ul>
+          <li><a href="/">Home</a></li>
+          <li><a href="/collections/dresses">Dresses</a></li>
+          <li><a href="/collections/tops">Tops</a></li>
+          <li><a href="/collections/leggings">Leggings</a></li>
+          <li><a href="/collections/bottoms">Bottoms</a></li>
+          <li><a href="/collections/styles">Shop by Style</a></li>
+          <li><a href="/collections/back-to-school">Back to School</a></li>
+          <li><a href="/collections/all">All Products</a></li>
+          <li><a href="/size-guide">Size Guide</a></li>
+        </ul>
+      </nav>`;
+}
+
+function renderProductLinksHtml(
+  products: DbProduct[],
+  state: LocalStoreState,
+  salesByProductId: Map<string, number>,
+): string {
+  const sorted = sortNewestFirst(products).slice(0, 60);
+  if (sorted.length === 0) return '';
+  const items = sorted
+    .map((p) => {
+      const hydrated = hydrateProduct(
+        p,
+        state.product_images,
+        state.product_variants,
+        state.inventory,
+        state.discount_rules,
+        state.categories,
+        salesByProductId,
+      );
+      const href = `/products/${encodeURIComponent(hydrated.handle)}`;
+      const safeImg = hydrated.image && isSafeUrl(hydrated.image) ? hydrated.image : '';
+      return `<li>
+          <a href="${escapeHtml(href)}">
+            ${safeImg ? `<img src="${escapeHtml(safeImg)}" alt="${escapeHtml(hydrated.imageAlt)}" />` : ''}
+            <span>${escapeHtml(hydrated.title)}</span>
+          </a>
+          <span>$${hydrated.price.toFixed(2)} USD</span>
+        </li>`;
+    })
+    .join('\n        ');
+  return `<section aria-label="Catalog Listings">
+      <ul>
+        ${items}
+      </ul>
+    </section>`;
 }
 
 export function buildRobotsTxt(reqHost?: string, proto?: string): string {
@@ -91,6 +174,7 @@ export function buildRobotsTxt(reqHost?: string, proto?: string): string {
     'User-agent: adsbot-google',
     'Allow: /products/',
     'Allow: /collections/',
+    'Allow: /size-guide',
     'Allow: /contact',
     'Allow: /policies/',
     'Disallow: /admin',
@@ -108,16 +192,20 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
 
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
   const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
-  const publishedProducts = state.products.filter((p) =>
-    isCustomerFacingProduct(p, publishedCategoryIds),
+  const publishedProducts = sortNewestFirst(
+    state.products.filter((p) => isCustomerFacingProduct(p, publishedCategoryIds)),
   );
   const today = now.toISOString().slice(0, 10);
+  const latestCatalogMod =
+    publishedProducts[0]?.updated_at?.slice(0, 10) ||
+    publishedProducts[0]?.published_at?.slice(0, 10) ||
+    today;
 
   const entries: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
-    { loc: `${baseUrl}/`, lastmod: today, priority: '1.0', changefreq: 'daily' },
-    { loc: `${baseUrl}/collections/all`, lastmod: today, priority: '0.9', changefreq: 'daily' },
-    { loc: `${baseUrl}/collections/styles`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
-    { loc: `${baseUrl}/collections/back-to-school`, lastmod: today, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${baseUrl}/`, lastmod: latestCatalogMod, priority: '1.0', changefreq: 'daily' },
+    { loc: `${baseUrl}/collections/all`, lastmod: latestCatalogMod, priority: '0.9', changefreq: 'daily' },
+    { loc: `${baseUrl}/collections/styles`, lastmod: latestCatalogMod, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${baseUrl}/collections/back-to-school`, lastmod: latestCatalogMod, priority: '0.9', changefreq: 'weekly' },
     { loc: `${baseUrl}/size-guide`, lastmod: today, priority: '0.6', changefreq: 'monthly' },
     { loc: `${baseUrl}/contact`, lastmod: today, priority: '0.5', changefreq: 'monthly' },
     { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
@@ -129,12 +217,15 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
 
   for (const cat of publishedCategories) {
     if (seenSlugs.has(cat.slug)) continue;
-    const matchedCount = getProductsForCollection(cat, publishedProducts, state.categories).length;
-    if (!isCollectionIndexable(cat, matchedCount, now, activeRegion)) continue;
+    const matched = getProductsForCollection(cat, publishedProducts, state.categories);
+    if (!isCollectionIndexable(cat, matched.length, now, activeRegion)) continue;
     seenSlugs.add(cat.slug);
+    const newestProdMod = matched[0]?.updated_at?.slice(0, 10);
+    const catMod = (cat.updated_at || today).slice(0, 10);
+    const effectiveMod = newestProdMod && newestProdMod > catMod ? newestProdMod : catMod;
     entries.push({
       loc: `${baseUrl}/collections/${encodeURIComponent(cat.slug)}`,
-      lastmod: (cat.updated_at || today).slice(0, 10),
+      lastmod: effectiveMod,
       priority: cat.kind === 'department' ? '0.9' : '0.8',
       changefreq: cat.kind === 'campaign' ? 'weekly' : 'weekly',
     });
@@ -143,7 +234,7 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
   for (const prod of publishedProducts) {
     entries.push({
       loc: `${baseUrl}/products/${encodeURIComponent(prod.slug)}`,
-      lastmod: (prod.updated_at || today).slice(0, 10),
+      lastmod: (prod.updated_at || prod.published_at || today).slice(0, 10),
       priority: '0.9',
       changefreq: 'daily',
     });
@@ -166,21 +257,145 @@ ${urlsXml}
 </urlset>`;
 }
 
-export function injectSeoIntoHtml(
+export function evaluateProductCrawlReadiness(
+  product: DbProduct,
+  state: LocalStoreState,
+  reqHost?: string,
+  proto?: string,
+): ProductCrawlReadiness {
+  const baseUrl = resolveBaseUrl(reqHost, proto);
+  const publishedCategories = state.categories.filter((c) => c.status === 'published');
+  const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
+  const assignedCat = state.categories.find((c) => c.id === product.category_id);
+
+  const published = product.status === 'published';
+  const notDemo = !isExplicitDemoProduct(product);
+  const categoryPublished = !product.category_id || publishedCategoryIds.has(product.category_id);
+  const validSlug = Boolean(product.slug && /^[a-z0-9-]+$/i.test(product.slug));
+  const prodImages = state.product_images.filter((i) => i.product_id === product.id);
+  const hasImage = prodImages.length > 0 && prodImages.some((i) => isSafeUrl(i.url));
+  const activeVariants = state.product_variants.filter(
+    (v) => v.product_id === product.id && v.is_active,
+  );
+  const invMap = new Map(state.inventory.map((i) => [i.variant_id, i.quantity_available]));
+  const totalStock = activeVariants.reduce(
+    (sum, v) => sum + Math.max(0, Number(invMap.get(v.id) ?? 0)),
+    0,
+  );
+  const hasPriceAndVariant = Number(product.regular_price) > 0 && activeVariants.length > 0;
+  const effectiveSeoTitle = (product.seo_title || `${product.title} | Zebra Creation USA`).trim();
+  const effectiveMetaDesc = (
+    product.meta_description ||
+    product.short_description ||
+    product.description ||
+    ''
+  ).trim();
+  const hasSeoTitle = effectiveSeoTitle.length >= 5;
+  const hasMetaDescription = effectiveMetaDesc.length >= 25;
+
+  const customerFacing = isCustomerFacingProduct(product, publishedCategoryIds);
+  const inSitemap = customerFacing && validSlug;
+  const internalLinksReady = customerFacing && validSlug;
+  const indexReady = customerFacing && validSlug && hasPriceAndVariant;
+  const crawlReady = indexReady && inSitemap && internalLinksReady;
+  const robots: 'index, follow' | 'noindex, follow' = indexReady ? 'index, follow' : 'noindex, follow';
+
+  const blockingReasons: string[] = [];
+  if (!published) {
+    blockingReasons.push('Listing status is currently Draft — click Publish to make it live.');
+  }
+  if (!notDemo) {
+    blockingReasons.push('Product is marked as demo/seed and is hidden from the live storefront & sitemap.');
+  }
+  if (product.category_id && !categoryPublished) {
+    if (assignedCat) {
+      blockingReasons.push(
+        `Assigned category "${assignedCat.name}" is currently Draft — publish that category or choose a published category so search engines can index this product.`,
+      );
+    } else {
+      blockingReasons.push(
+        'Assigned category was removed or does not exist — assign a published category.',
+      );
+    }
+  }
+  if (!validSlug) {
+    blockingReasons.push('URL slug is missing or contains invalid characters.');
+  }
+  if (!hasPriceAndVariant) {
+    blockingReasons.push('At least one active size/color variant with a valid USD price is required.');
+  }
+
+  const warnings: string[] = [];
+  if (!hasImage) {
+    warnings.push('No valid product image found — add at least one product photo for rich snippets and OpenGraph cards.');
+  }
+  if (totalStock <= 0) {
+    warnings.push('All active variants currently have 0 stock (Schema.org marks this OutOfStock).');
+  }
+  if (effectiveSeoTitle.length > 70) {
+    warnings.push(`SEO title is ${effectiveSeoTitle.length} chars (recommended 30–60 chars).`);
+  }
+  if (effectiveMetaDesc.length < 50) {
+    warnings.push('Meta description is short (< 50 chars) — add a richer summary for Google snippets.');
+  } else if (effectiveMetaDesc.length > 165) {
+    warnings.push(`Meta description is ${effectiveMetaDesc.length} chars (recommended 120–160 chars).`);
+  }
+  if (!(product.image_alt || '').trim()) {
+    warnings.push('Image ALT text fell back to product title — adding descriptive ALT text helps image search.');
+  }
+
+  const safeSlug = product.slug ? encodeURIComponent(product.slug) : '';
+  return {
+    productId: product.id,
+    slug: product.slug,
+    canonicalUrl: `${baseUrl}/products/${safeSlug}`,
+    sitemapUrl: `${baseUrl}/sitemap.xml`,
+    robots,
+    indexReady,
+    crawlReady,
+    inSitemap,
+    inCollectionFeeds: customerFacing,
+    categoryPublished,
+    jsonLdReady: indexReady,
+    checks: {
+      published,
+      notDemo,
+      categoryPublished,
+      validSlug,
+      hasImage,
+      hasSeoTitle,
+      hasMetaDescription,
+      hasPriceAndVariant,
+      inSitemap,
+      internalLinksReady,
+    },
+    blockingReasons,
+    warnings,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export interface SeoRenderResult {
+  html: string;
+  statusCode: number;
+  robots: string;
+}
+
+export function renderSeoHtml(
   template: string,
   pathname: string,
   state: LocalStoreState,
   reqHost?: string,
   proto?: string,
-): string {
+): SeoRenderResult {
   const baseUrl = resolveBaseUrl(reqHost, proto);
   const now = new Date();
   const activeRegion = state.store_settings.active_season_region || 'US';
 
   const publishedCategories = state.categories.filter((c) => c.status === 'published');
   const publishedCategoryIds = new Set(publishedCategories.map((c) => c.id));
-  const publishedProducts = state.products.filter((p) =>
-    isCustomerFacingProduct(p, publishedCategoryIds),
+  const publishedProducts = sortNewestFirst(
+    state.products.filter((p) => isCustomerFacingProduct(p, publishedCategoryIds)),
   );
   const { salesByProductId } = computeRealProductSales(state.orders, state.order_items);
 
@@ -188,12 +403,16 @@ export function injectSeoIntoHtml(
   let description = HOME_SEO_DESCRIPTION;
   let canonical = `${baseUrl}${pathname === '/' ? '/' : pathname}`;
   let ogImage = `${baseUrl}/media/hero_banner_1798357958610.webp`;
+  let ogImageAlt = 'Zebra Creation Women’s Fashion & Teacher Styles';
   let robots = 'index, follow';
+  let statusCode = 200;
+  let extraMetaTags: string[] = [];
   let jsonLdBlocks: Record<string, unknown>[] = [];
   let initialContentHtml = '';
 
   const productMatch = pathname.match(/^\/products\/([^/]+)\/?$/);
   const collectionMatch = pathname.match(/^\/collections\/([^/]+)\/?$/);
+  const policyMatch = pathname.match(/^\/policies\/([^/]+)\/?$/);
 
   if (
     pathname.startsWith('/admin') ||
@@ -209,9 +428,37 @@ export function injectSeoIntoHtml(
       'Complete US women’s apparel sizing charts for dresses, tops, leggings, skater skirts, and occasionwear in inches and centimeters, with UK/EU equivalents.';
     canonical = `${baseUrl}/size-guide`;
     initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+      ${renderDepartmentNavHtml()}
       <h1>Size &amp; Fit Guide</h1>
       <p>${escapeHtml(description)}</p>
     </main>`;
+  } else if (pathname === '/contact' || pathname === '/contact/') {
+    title = 'Contact Information | Zebra Creation';
+    description =
+      'Questions about custom print sizing, Back to School classroom orders, or US shipping? Contact Zebra Creation support.';
+    canonical = `${baseUrl}/contact`;
+    initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+      ${renderDepartmentNavHtml()}
+      <h1>Contact Zebra Creation</h1>
+      <p>${escapeHtml(description)}</p>
+    </main>`;
+  } else if (policyMatch) {
+    const policyKey = decodeURIComponent(policyMatch[1]);
+    const policy = POLICY_SEO_MAP[policyKey];
+    if (policy) {
+      title = policy.title;
+      description = policy.description;
+      canonical = `${baseUrl}/policies/${encodeURIComponent(policyKey)}`;
+      initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        ${renderDepartmentNavHtml()}
+        <h1>${escapeHtml(policy.h1)}</h1>
+        <p>${escapeHtml(policy.description)}</p>
+      </main>`;
+    } else {
+      robots = 'noindex, follow';
+      statusCode = 404;
+      title = 'Policy Not Found | Zebra Creation';
+    }
   } else if (productMatch) {
     const slug = decodeURIComponent(productMatch[1]);
     const dbProduct = publishedProducts.find((p) => p.slug === slug);
@@ -226,7 +473,7 @@ export function injectSeoIntoHtml(
         salesByProductId,
       );
       const primaryCat = publishedCategories.find((c) => c.id === dbProduct.category_id);
-      const parentCat =
+      const parentCat: DbCategory | undefined =
         primaryCat?.parent_id
           ? publishedCategories.find((c) => c.id === primaryCat.parent_id)
           : dbProduct.department
@@ -238,12 +485,27 @@ export function injectSeoIntoHtml(
       title = hydrated.seoTitle;
       description = hydrated.metaDescription;
       canonical = `${baseUrl}/products/${encodeURIComponent(hydrated.handle)}`;
-      ogImage = hydrated.image.startsWith('http') ? hydrated.image : `${baseUrl}${hydrated.image}`;
+      if (hydrated.image && isSafeUrl(hydrated.image)) {
+        ogImage = hydrated.image.startsWith('http') ? hydrated.image : `${baseUrl}${hydrated.image}`;
+      }
+      ogImageAlt = hydrated.imageAlt || hydrated.title;
 
       const availability =
         hydrated.totalStock > 0
           ? 'https://schema.org/InStock'
           : 'https://schema.org/OutOfStock';
+
+      extraMetaTags = [
+        `<meta property="og:image:alt" content="${escapeHtml(ogImageAlt)}" />`,
+        `<meta property="product:price:amount" content="${hydrated.price.toFixed(2)}" />`,
+        `<meta property="product:price:currency" content="USD" />`,
+        `<meta property="product:availability" content="${hydrated.totalStock > 0 ? 'in stock' : 'out of stock'}" />`,
+      ];
+
+      const validImageUrls = hydrated.images
+        .filter((i) => isSafeUrl(i.url))
+        .map((i) => (i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`));
+      const schemaImages = validImageUrls.length > 0 ? validImageUrls : [ogImage];
 
       const activeVariants = hydrated.variants.filter((v) => v.isActive);
       const productReviews = (state.product_reviews ?? []).filter(
@@ -267,9 +529,7 @@ export function injectSeoIntoHtml(
           brand: { '@type': 'Brand', name: 'Zebra Creation' },
           category: primaryCat?.name ?? hydrated.department ?? hydrated.subject,
           variesBy: ['https://schema.org/size', 'https://schema.org/color'],
-          image: hydrated.images.map((i) =>
-            i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`,
-          ),
+          image: schemaImages,
           hasVariant: activeVariants.map((v) => ({
             '@type': 'Product',
             name: `${hydrated.title} — ${v.color} / ${v.size}`,
@@ -306,9 +566,7 @@ export function injectSeoIntoHtml(
           '@type': 'Product',
           name: hydrated.title,
           sku: hydrated.sku,
-          image: hydrated.images.map((i) =>
-            i.url.startsWith('http') ? i.url : `${baseUrl}${i.url}`,
-          ),
+          image: schemaImages,
           description: hydrated.description,
           brand: { '@type': 'Brand', name: 'Zebra Creation' },
           category: primaryCat?.name ?? hydrated.department ?? hydrated.subject,
@@ -368,15 +626,42 @@ export function injectSeoIntoHtml(
         itemListElement: breadcrumbItems,
       });
 
+      const breadcrumbNavLinks = [
+        '<a href="/">Home</a>',
+        ...(parentCat && parentCat.id !== primaryCat?.id
+          ? [`<a href="/collections/${encodeURIComponent(parentCat.slug)}">${escapeHtml(parentCat.name)}</a>`]
+          : []),
+        ...(primaryCat
+          ? [`<a href="/collections/${encodeURIComponent(primaryCat.slug)}">${escapeHtml(primaryCat.name)}</a>`]
+          : []),
+      ].join(' / ');
+
+      const safeProdImages = hydrated.images.filter((i) => isSafeUrl(i.url));
       initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
-        <h1>${escapeHtml(hydrated.title)}</h1>
-        <p>${escapeHtml(hydrated.description)}</p>
-        <p>Price: $${hydrated.price.toFixed(2)} USD — ${hydrated.totalStock > 0 ? 'In stock & made to order' : 'Out of stock'}</p>
-        <img src="${escapeHtml(hydrated.image)}" alt="${escapeHtml(hydrated.imageAlt)}" />
+        <nav aria-label="Breadcrumb">${breadcrumbNavLinks}</nav>
+        <article>
+          <h1>${escapeHtml(hydrated.title)}</h1>
+          <p>SKU: ${escapeHtml(hydrated.sku)}${hydrated.productType ? ` · ${escapeHtml(hydrated.productType)}` : ''}</p>
+          <p>Price: $${hydrated.price.toFixed(2)} USD — ${hydrated.totalStock > 0 ? 'In stock &amp; made to order' : 'Out of stock'}</p>
+          <p>${escapeHtml(hydrated.description)}</p>
+          ${hydrated.fabric ? `<p>Fabric: ${escapeHtml(hydrated.fabric)}</p>` : ''}
+          ${hydrated.fit ? `<p>Fit: ${escapeHtml(hydrated.fit)}</p>` : ''}
+          ${hydrated.sizes.length ? `<p>Available Sizes: ${escapeHtml(hydrated.sizes.join(', '))}</p>` : ''}
+          ${hydrated.colors.length ? `<p>Colors: ${escapeHtml(hydrated.colors.join(', '))}</p>` : ''}
+          ${safeProdImages.map((img) => `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.altText || hydrated.title)}" />`).join('\n          ')}
+          <p><a href="/size-guide">View Size &amp; Fit Guide</a></p>
+        </article>
       </main>`;
     } else {
       robots = 'noindex, follow';
+      statusCode = 404;
       title = 'Product Not Found | Zebra Creation';
+      description = 'This product is currently unavailable or unpublished.';
+      initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        ${renderDepartmentNavHtml()}
+        <h1>Product Not Found</h1>
+        <p><a href="/collections/all">Browse all live Zebra Creation styles</a></p>
+      </main>`;
     }
   } else if (collectionMatch) {
     const slug = decodeURIComponent(collectionMatch[1]);
@@ -400,6 +685,25 @@ export function injectSeoIntoHtml(
           { '@type': 'ListItem', position: 2, name: 'All Styles', item: canonical },
         ],
       });
+      if (publishedProducts.length > 0) {
+        jsonLdBlocks.push({
+          '@context': 'https://schema.org',
+          '@type': 'ItemList',
+          numberOfItems: publishedProducts.length,
+          itemListElement: publishedProducts.slice(0, 24).map((p, idx) => ({
+            '@type': 'ListItem',
+            position: idx + 1,
+            url: `${baseUrl}/products/${encodeURIComponent(p.slug)}`,
+            name: p.title,
+          })),
+        });
+      }
+      initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        ${renderDepartmentNavHtml()}
+        <h1>All Women’s Fashion &amp; Teacher Styles</h1>
+        <p>${escapeHtml(description)}</p>
+        ${renderProductLinksHtml(publishedProducts, state, salesByProductId)}
+      </main>`;
     } else if (slug === 'styles') {
       title = 'Shop by Style — Curated Aesthetics & Seasonal Edits | Zebra Creation';
       description =
@@ -420,15 +724,26 @@ export function injectSeoIntoHtml(
           { '@type': 'ListItem', position: 2, name: 'Shop by Style', item: canonical },
         ],
       });
+      const styleLinks = publishedCategories
+        .filter((c) => c.kind === 'style' || c.kind === 'season' || c.kind === 'campaign')
+        .map((c) => `<li><a href="/collections/${encodeURIComponent(c.slug)}">${escapeHtml(c.name)}</a></li>`)
+        .join('\n          ');
       initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        ${renderDepartmentNavHtml()}
         <h1>Shop by Style</h1>
         <p>${escapeHtml(description)}</p>
+        ${styleLinks ? `<ul>${styleLinks}</ul>` : ''}
+        ${renderProductLinksHtml(publishedProducts, state, salesByProductId)}
       </main>`;
     } else if (slug === 'back-to-school') {
       title = 'Back to School Teacher Clothing & Classroom Outfits | Zebra Creation';
       description =
         'Shop comfortable, classroom-appropriate clothing for American teachers, librarians, and K-12 staff. Browse by role, garment silhouette, and Back to School design collections.';
       canonical = `${baseUrl}/collections/back-to-school`;
+      const btsCat = publishedCategories.find((c) => c.slug === 'back-to-school');
+      const btsProducts = btsCat
+        ? getProductsForCollection(btsCat, publishedProducts, state.categories)
+        : publishedProducts.filter((p) => (p.campaign_tags ?? []).includes('back-to-school'));
       jsonLdBlocks.push({
         '@context': 'https://schema.org',
         '@type': 'CollectionPage',
@@ -454,12 +769,15 @@ export function injectSeoIntoHtml(
         })),
       });
       initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+        ${renderDepartmentNavHtml()}
         <h1>Back to School — Teacher Clothing &amp; Classroom Edit</h1>
         <p>${escapeHtml(description)}</p>
+        ${renderProductLinksHtml(btsProducts, state, salesByProductId)}
       </main>`;
     } else {
       const dbCat = state.categories.find((c) => c.slug === slug);
       if (dbCat) {
+        const matchedProducts = getProductsForCollection(dbCat, publishedProducts, state.categories);
         const hydrated = hydrateCategory(
           dbCat,
           publishedProducts,
@@ -470,7 +788,7 @@ export function injectSeoIntoHtml(
         title = hydrated.seoTitle;
         description = hydrated.metaDescription;
         canonical = `${baseUrl}/collections/${encodeURIComponent(hydrated.slug)}`;
-        if (hydrated.imageUrl) {
+        if (hydrated.imageUrl && isSafeUrl(hydrated.imageUrl)) {
           ogImage = hydrated.imageUrl.startsWith('http')
             ? hydrated.imageUrl
             : `${baseUrl}${hydrated.imageUrl}`;
@@ -522,6 +840,19 @@ export function injectSeoIntoHtml(
           '@type': 'BreadcrumbList',
           itemListElement: breadcrumbs,
         });
+        if (matchedProducts.length > 0) {
+          jsonLdBlocks.push({
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            numberOfItems: matchedProducts.length,
+            itemListElement: matchedProducts.slice(0, 24).map((p, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              url: `${baseUrl}/products/${encodeURIComponent(p.slug)}`,
+              name: p.title,
+            })),
+          });
+        }
         if (hydrated.faqs && hydrated.faqs.length > 0) {
           jsonLdBlocks.push({
             '@context': 'https://schema.org',
@@ -534,13 +865,33 @@ export function injectSeoIntoHtml(
           });
         }
 
+        const childCats = publishedCategories.filter((c) => c.parent_id === dbCat.id);
+        const childLinks = childCats.length
+          ? `<ul>${childCats
+              .map(
+                (c) =>
+                  `<li><a href="/collections/${encodeURIComponent(c.slug)}">${escapeHtml(c.name)}</a></li>`,
+              )
+              .join('')}</ul>`
+          : '';
+
         initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+          ${renderDepartmentNavHtml()}
           <h1>${escapeHtml(hydrated.h1Heading || hydrated.name)}</h1>
           <p>${escapeHtml(hydrated.description)}</p>
+          ${childLinks}
+          ${hydrated.longSeoDescription ? `<p>${escapeHtml(hydrated.longSeoDescription)}</p>` : ''}
+          ${renderProductLinksHtml(matchedProducts, state, salesByProductId)}
         </main>`;
       } else {
         robots = 'noindex, follow';
+        statusCode = 404;
         title = 'Collection Not Found | Zebra Creation';
+        initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+          ${renderDepartmentNavHtml()}
+          <h1>Collection Not Found</h1>
+          <p><a href="/collections/all">Browse all styles</a></p>
+        </main>`;
       }
     }
   } else {
@@ -583,6 +934,12 @@ export function injectSeoIntoHtml(
         acceptedAnswer: { '@type': 'Answer', text: faq.answer },
       })),
     });
+    initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+      ${renderDepartmentNavHtml()}
+      <h1>${escapeHtml(state.home_content?.hero_title || 'Zebra Creation — Women’s Fashion & Teacher Styles')}</h1>
+      <p>${escapeHtml(description)}</p>
+      ${renderProductLinksHtml(publishedProducts, state, salesByProductId)}
+    </main>`;
   }
 
   const headInjection = [
@@ -601,6 +958,7 @@ export function injectSeoIntoHtml(
     `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     `<meta name="twitter:image" content="${escapeHtml(ogImage)}" />`,
+    ...extraMetaTags,
     ...jsonLdBlocks.map(
       (block) =>
         `<script type="application/ld+json">${JSON.stringify(block).replace(/</g, '\\u003c')}</script>`,
@@ -611,5 +969,15 @@ export function injectSeoIntoHtml(
   if (initialContentHtml) {
     html = html.replace('<!--SSR_SEO_NOSCRIPT-->', initialContentHtml);
   }
-  return html;
+  return { html, statusCode, robots };
+}
+
+export function injectSeoIntoHtml(
+  template: string,
+  pathname: string,
+  state: LocalStoreState,
+  reqHost?: string,
+  proto?: string,
+): string {
+  return renderSeoHtml(template, pathname, state, reqHost, proto).html;
 }

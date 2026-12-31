@@ -174,17 +174,31 @@ function setMetaTag(attrName: 'name' | 'property', key: string, content: string)
   tag.setAttribute('content', content);
 }
 
-function syncHeadSeo(title: string, description: string, canonicalPath: string, noindex = false) {
+function syncHeadSeo(
+  title: string,
+  description: string,
+  canonicalPath: string,
+  noindex = false,
+  imageUrl?: string,
+) {
   const canonicalUrl = `${window.location.origin}${canonicalPath}`;
+  const resolvedImage =
+    imageUrl && imageUrl.trim()
+      ? imageUrl.startsWith('http')
+        ? imageUrl
+        : `${window.location.origin}${imageUrl}`
+      : `${window.location.origin}/media/hero_banner_1798357958610.webp`;
   document.title = title;
   setMetaTag('name', 'description', description);
   setMetaTag('name', 'robots', noindex ? 'noindex, nofollow' : 'index, follow');
   setMetaTag('property', 'og:title', title);
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', canonicalUrl);
+  setMetaTag('property', 'og:image', resolvedImage);
   setMetaTag('property', 'og:type', canonicalPath.startsWith('/products/') ? 'product' : 'website');
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
+  setMetaTag('name', 'twitter:image', resolvedImage);
 
   let canonical = document.querySelector('link[rel="canonical"]');
   if (!canonical) {
@@ -655,6 +669,8 @@ export function App() {
         activeProduct.seoTitle,
         activeProduct.metaDescription,
         `/products/${encodeURIComponent(activeProduct.handle)}`,
+        false,
+        activeProduct.image,
       );
     } else if (view.name === 'styles') {
       syncHeadSeo(
@@ -677,6 +693,7 @@ export function App() {
         activeCollection.metaDescription || activeCollection.description,
         `/collections/${encodeURIComponent(activeCollection.handle)}`,
         isNoindex,
+        activeCollection.imageUrl ?? undefined,
       );
     } else if (view.name === 'account') {
       syncHeadSeo(
@@ -703,6 +720,17 @@ export function App() {
         'Contact Information | Zebra Creation',
         'Questions about custom print sizing, classroom orders, or US shipping? Contact Zebra Creation support.',
         '/contact',
+      );
+    } else if (view.name === 'policy') {
+      const policyTitleMap: Record<'shipping-policy' | 'refund-policy' | 'privacy-policy', string> = {
+        'shipping-policy': 'US Shipping Policy & Delivery Timelines | Zebra Creation',
+        'refund-policy': 'Returns, Exchanges & Refund Policy | Zebra Creation',
+        'privacy-policy': 'Privacy Policy & Customer Data Protection | Zebra Creation',
+      };
+      syncHeadSeo(
+        policyTitleMap[view.handle],
+        'Review Zebra Creation US store policies, shipping timelines, returns, and customer protections.',
+        `/policies/${view.handle}`,
       );
     } else if (view.name === 'home') {
       syncHeadSeo(

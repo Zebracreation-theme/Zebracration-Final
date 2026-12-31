@@ -169,6 +169,36 @@ export interface Product {
   seedAuditMatch?: boolean;
   publishedAt?: string;
   salesCount?: number;
+  crawlReadiness?: ProductCrawlReadiness;
+}
+
+export interface ProductCrawlReadiness {
+  productId: string;
+  slug: string;
+  canonicalUrl: string;
+  sitemapUrl: string;
+  robots: 'index, follow' | 'noindex, follow';
+  indexReady: boolean;
+  crawlReady: boolean;
+  inSitemap: boolean;
+  inCollectionFeeds: boolean;
+  categoryPublished: boolean;
+  jsonLdReady: boolean;
+  checks: {
+    published: boolean;
+    notDemo: boolean;
+    categoryPublished: boolean;
+    validSlug: boolean;
+    hasImage: boolean;
+    hasSeoTitle: boolean;
+    hasMetaDescription: boolean;
+    hasPriceAndVariant: boolean;
+    inSitemap: boolean;
+    internalLinksReady: boolean;
+  };
+  blockingReasons: string[];
+  warnings: string[];
+  checkedAt: string;
 }
 
 export interface CartItem {

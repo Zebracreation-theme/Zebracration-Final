@@ -5,9 +5,12 @@ import {
   ArrowLeft,
   Calendar,
   Check,
+  CheckCircle2,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   Home,
   LogOut,
   MessageSquare,
@@ -15,8 +18,10 @@ import {
   Percent,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   ShoppingBag,
+  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -44,6 +49,7 @@ import type {
   OrderRecord,
   OrderStatus,
   Product,
+  ProductCrawlReadiness,
   ProductStatus,
   PromoCode,
   StoreSettings,
@@ -119,14 +125,23 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [homeContent, setHomeContent] = useState<HomeContent | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState<'product' | 'category' | null>(null);
 
-  // Product editor state
+  // Product editor & catalog state
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [editingProductCollections, setEditingProductCollections] = useState<string[] | undefined>(undefined);
   const [showProductForm, setShowProductForm] = useState(false);
+  const [productSearch, setProductSearch] = useState('');
+  const [productFilter, setProductFilter] = useState<'all' | 'index_ready' | 'draft' | 'blocked'>('all');
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
+  const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<string | null>(null);
+  const [inspectedSeo, setInspectedSeo] = useState<{
+    productTitle: string;
+    report: ProductCrawlReadiness;
+  } | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pSlug, setPSlug] = useState('');
   const [pSku, setPSku] = useState('');
   const [pCategoryId, setPCategoryId] = useState('');
-  const [pSubject, setPSubject] = useState('Science');
+  const [pSubject, setPSubject] = useState('Teacher Edit');
   const [pShortDesc, setPShortDesc] = useState('');
   const [pDesc, setPDesc] = useState('');
   const [pRegularPrice, setPRegularPrice] = useState('68');
@@ -135,7 +150,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [pFabric, setPFabric] = useState('');
   const [pFit, setPFit] = useState('');
   const [pColorsText, setPColorsText] = useState('Warm Ivory');
-  const [pSizesText, setPSizesText] = useState('XS, S, M, L, XL, 2XL');
+  const [pSizesText, setPSizesText] = useState('S, M, L');
   const [pGalleryText, setPGalleryText] = useState('');
   const [productStorageMode, setProductStorageMode] = useState<'supabase' | 'local'>('local');
   const [productDemoSummary, setProductDemoSummary] = useState<{
@@ -162,6 +177,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
 
   // Category editor state
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [editingCatSortOrder, setEditingCatSortOrder] = useState<number | null>(null);
   const [cName, setCName] = useState('');
   const [cSlug, setCSlug] = useState('');
   const [cEyebrow, setCEyebrow] = useState('Collection');
@@ -361,13 +377,52 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     setPVariants(next);
   };
 
+  const toSlugPreview = (raw: string) =>
+    raw
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+
+  const autoFillProductSeo = () => {
+    const cleanTitle = pTitle.trim();
+    if (!cleanTitle) {
+      flash('error', 'Enter a Product Title first to generate SEO fields.');
+      return;
+    }
+    const generatedSlug = toSlugPreview(cleanTitle);
+    if (!pSlug.trim() && generatedSlug) {
+      setPSlug(generatedSlug);
+    }
+    const seoSuffix = ' | Zebra Creation';
+    const maxTitleLen = 60 - seoSuffix.length;
+    const trimmedForSeo =
+      cleanTitle.length > maxTitleLen ? `${cleanTitle.slice(0, maxTitleLen - 1).trim()}…` : cleanTitle;
+    setPSeoTitle(`${trimmedForSeo}${seoSuffix}`);
+
+    const sourceSummary = (pShortDesc.trim() || pDesc.trim() || `Shop ${cleanTitle} in sizes XS–2XL with made-to-order prints and fast US shipping from Zebra Creation.`)
+      .replace(/\s+/g, ' ')
+      .trim();
+    const metaSnippet = sourceSummary.length > 155 ? `${sourceSummary.slice(0, 152).trim()}...` : sourceSummary;
+    setPMetaDesc(metaSnippet);
+    if (!pImageAlt.trim()) {
+      setPImageAlt(`${cleanTitle}${pProductType ? ` — ${pProductType}` : ''} by Zebra Creation`);
+    }
+    flash('ok', 'Generated slug, SEO title, meta description, and ALT text.');
+  };
+
   const openNewProduct = () => {
+    const newSku = `ZC-NEW-${Math.floor(100 + Math.random() * 899)}`;
+    const defaultCat = categories.find((c) => c.status === 'published') ?? categories[0];
     setEditingProductId(null);
+    setEditingProductCollections(undefined);
     setPTitle('');
     setPSlug('');
-    setPSku(`ZC-NEW-${Math.floor(100 + Math.random() * 899)}`);
-    setPCategoryId(categories[0]?.id ?? '');
-    setPSubject('Science');
+    setPSku(newSku);
+    setPCategoryId(defaultCat?.id ?? '');
+    setPSubject('Teacher Edit');
     setPShortDesc('');
     setPDesc('');
     setPRegularPrice('68');
@@ -376,22 +431,34 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     setPFabric('');
     setPFit('');
     setPColorsText('Warm Ivory');
-    setPSizesText('XS, S, M, L, XL');
+    setPSizesText('S, M, L');
     setPGalleryText('');
     setPImageAlt('');
     setPStatus('published');
     setPSeoTitle('');
     setPMetaDesc('');
+    setPDepartment('dresses');
+    setPProductType('Skater Dress');
+    setPPodProvider('Printify');
+    setPPrintMethod('AOP Sublimation');
+    setPDesignStatus('ready');
+    setPAvailabilityStatus('verified_available');
+    setPAestheticTags('');
+    setPSeasonTags('');
+    setPCampaignTags('');
+    setPAudienceTags('');
+    setPBtsSkuCode('');
     setPVariants([
-      { sku: `ZC-NEW-IVR-S`, size: 'S', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 8, lowStockThreshold: 5, isActive: true },
-      { sku: `ZC-NEW-IVR-M`, size: 'M', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 12, lowStockThreshold: 5, isActive: true },
-      { sku: `ZC-NEW-IVR-L`, size: 'L', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 6, lowStockThreshold: 5, isActive: true },
+      { sku: `${newSku}-WAR-S`, size: 'S', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 10, lowStockThreshold: 5, isActive: true },
+      { sku: `${newSku}-WAR-M`, size: 'M', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 10, lowStockThreshold: 5, isActive: true },
+      { sku: `${newSku}-WAR-L`, size: 'L', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 10, lowStockThreshold: 5, isActive: true },
     ]);
     setShowProductForm(true);
   };
 
   const openEditProduct = (p: Product) => {
     setEditingProductId(p.id);
+    setEditingProductCollections(p.collections);
     setPTitle(p.title);
     setPSlug(p.handle);
     setPSku(p.sku);
@@ -452,24 +519,65 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       flash('error', 'Please generate or add at least one size/color variant.');
       return;
     }
+    const regNum = Number(pRegularPrice);
+    const saleNum = pSalePrice.trim() ? Number(pSalePrice) : null;
+    if (!Number.isFinite(regNum) || regNum <= 0) {
+      flash('error', 'Regular price must be greater than $0.00.');
+      return;
+    }
+    if (saleNum !== null && saleNum > regNum) {
+      flash('error', 'Sale price cannot exceed regular price.');
+      return;
+    }
+    const seenSkus = new Set<string>();
+    for (const v of pVariants) {
+      const normalizedSku = v.sku.trim().toUpperCase();
+      if (!normalizedSku) {
+        flash('error', 'Every variant row must have a SKU.');
+        return;
+      }
+      if (seenSkus.has(normalizedSku)) {
+        flash('error', `Duplicate variant SKU detected: ${normalizedSku}. Please make each variant SKU unique.`);
+        return;
+      }
+      seenSkus.add(normalizedSku);
+      if (v.salePrice !== null && v.salePrice > v.regularPrice) {
+        flash('error', `Variant ${normalizedSku} sale price cannot exceed its regular price.`);
+        return;
+      }
+    }
+
+    const derivedColors = Array.from(
+      new Set([
+        ...pColorsText.split(',').map((s) => s.trim()).filter(Boolean),
+        ...pVariants.map((v) => v.color.trim()).filter(Boolean),
+      ]),
+    );
+    const derivedSizes = Array.from(
+      new Set([
+        ...pSizesText.split(',').map((s) => s.trim()).filter(Boolean),
+        ...pVariants.map((v) => v.size.trim()).filter(Boolean),
+      ]),
+    );
 
     try {
-      await adminApi.saveProduct({
+      const saved = await adminApi.saveProduct({
         id: editingProductId ?? undefined,
         title: pTitle.trim(),
         slug: pSlug.trim() || undefined,
         sku: pSku.trim(),
         categoryId: pCategoryId,
-        subject: pSubject.trim(),
+        collections: editingProductCollections,
+        subject: pSubject.trim() || 'Teacher Edit',
         shortDescription: pShortDesc.trim(),
         description: pDesc.trim(),
-        regularPrice: Number(pRegularPrice),
-        salePrice: pSalePrice.trim() ? Number(pSalePrice) : null,
+        regularPrice: regNum,
+        salePrice: saleNum,
         badge: pBadge.trim() || null,
         fabric: pFabric.trim(),
         fitNotes: pFit.trim(),
-        colors: pColorsText.split(',').map((s) => s.trim()).filter(Boolean),
-        sizes: pSizesText.split(',').map((s) => s.trim()).filter(Boolean),
+        colors: derivedColors.length ? derivedColors : ['Default'],
+        sizes: derivedSizes.length ? derivedSizes : ['M'],
         status: pStatus,
         seoTitle: pSeoTitle.trim(),
         metaDescription: pMetaDesc.trim(),
@@ -492,7 +600,23 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         })),
         variants: pVariants,
       });
-      flash('ok', editingProductId ? 'Product updated and synced.' : 'Product created successfully.');
+
+      if (saved.crawlReadiness) {
+        setInspectedSeo({ productTitle: pTitle.trim(), report: saved.crawlReadiness });
+        if (saved.status === 'published' && saved.crawlReadiness.crawlReady) {
+          flash(
+            'ok',
+            `Published & immediately index/crawl ready at /products/${saved.slug} (in /sitemap.xml & SSR HTML).`,
+          );
+        } else if (saved.status === 'published' && saved.crawlReadiness.blockingReasons.length > 0) {
+          flash('error', `Saved, but indexing is blocked: ${saved.crawlReadiness.blockingReasons[0]}`);
+        } else {
+          flash('ok', editingProductId ? 'Draft saved.' : 'Product created as draft.');
+        }
+      } else {
+        flash('ok', editingProductId ? 'Product updated and synced.' : 'Product created successfully.');
+      }
+
       setShowProductForm(false);
       await loadAll();
       onCatalogChanged();
@@ -504,8 +628,25 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const handleToggleProductStatus = async (p: Product) => {
     const next: ProductStatus = p.status === 'published' ? 'draft' : 'published';
     try {
-      await adminApi.setProductStatus(p.id, next);
-      flash('ok', next === 'published' ? `"${p.title}" is now live.` : `"${p.title}" moved to draft.`);
+      const res = await adminApi.setProductStatus(p.id, next);
+      if (res.crawlReadiness) {
+        setInspectedSeo({ productTitle: p.title, report: res.crawlReadiness });
+        if (next === 'published' && !res.crawlReadiness.crawlReady) {
+          flash(
+            'error',
+            `"${p.title}" set to published, but indexing is blocked: ${res.crawlReadiness.blockingReasons[0] ?? 'Check SEO Inspector below.'}`,
+          );
+        } else if (next === 'published') {
+          flash(
+            'ok',
+            `"${p.title}" is live, in /sitemap.xml, and immediately index & crawl ready!`,
+          );
+        } else {
+          flash('ok', `"${p.title}" moved to draft (noindex).`);
+        }
+      } else {
+        flash('ok', next === 'published' ? `"${p.title}" is now live.` : `"${p.title}" moved to draft.`);
+      }
       await loadAll();
       onCatalogChanged();
     } catch (err) {
@@ -513,9 +654,22 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     }
   };
 
+  const handleInspectSeo = async (p: Product) => {
+    try {
+      const res = await adminApi.checkProductSeo(p.id);
+      setInspectedSeo({ productTitle: p.title, report: res.crawlReadiness });
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to check SEO readiness.');
+    }
+  };
+
   const handleDeleteProduct = async (p: Product) => {
     try {
       await adminApi.deleteProduct(p.id);
+      setConfirmDeleteProductId(null);
+      if (inspectedSeo?.report.productId === p.id) {
+        setInspectedSeo(null);
+      }
       flash('ok', `Deleted "${p.title}".`);
       await loadAll();
       onCatalogChanged();
@@ -525,6 +679,25 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   };
 
   // ---------------- Category Form ----------------
+
+  const resetCategoryForm = () => {
+    setEditingCatId(null);
+    setEditingCatSortOrder(null);
+    setCName('');
+    setCSlug('');
+    setCEyebrow('Collection');
+    setCDesc('');
+    setCImg('');
+    setCAlt('');
+    setCSeoTitle('');
+    setCMetaDesc('');
+    setCStatus('published');
+    setCKind('style');
+    setCParentId('');
+    setCH1Heading('');
+    setCLongSeo('');
+    setCIndexable(true);
+  };
 
   const handleSaveCategory = async (e: FormEvent) => {
     e.preventDefault();
@@ -540,26 +713,15 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         seoTitle: cSeoTitle.trim(),
         metaDescription: cMetaDesc.trim(),
         status: cStatus,
-        sortOrder: categories.length + 1,
+        sortOrder: editingCatSortOrder ?? categories.length + 1,
         kind: cKind,
         parentId: cParentId || null,
         h1Heading: cH1Heading.trim() || cName.trim(),
         longSeoDescription: cLongSeo.trim(),
         indexable: cIndexable,
       });
-      flash('ok', editingCatId ? 'Category updated.' : 'Category created.');
-      setEditingCatId(null);
-      setCName('');
-      setCSlug('');
-      setCDesc('');
-      setCImg('');
-      setCAlt('');
-      setCSeoTitle('');
-      setCMetaDesc('');
-      setCH1Heading('');
-      setCLongSeo('');
-      setCParentId('');
-      setCIndexable(true);
+      flash('ok', editingCatId ? 'Category updated and sitemap synced.' : 'Category created.');
+      resetCategoryForm();
       await loadAll();
       onCatalogChanged();
     } catch (err) {
@@ -996,27 +1158,91 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         )}
 
         {/* PRODUCTS */}
-        {tab === 'products' && (
+        {tab === 'products' && (() => {
+          const selectedCategory = categories.find((c) => c.id === pCategoryId);
+          const categoryIsDraft = selectedCategory && selectedCategory.status !== 'published';
+          const effectivePreviewSlug = toSlugPreview(pSlug || pTitle || pSku) || 'product-url';
+          const effectiveSeoTitleLen = (pSeoTitle.trim() || (pTitle.trim() ? `${pTitle.trim()} | Zebra Creation USA` : '')).length;
+          const effectiveMetaLen = (pMetaDesc.trim() || pShortDesc.trim() || pDesc.trim()).length;
+          const galleryList = pGalleryText
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const queryLower = productSearch.trim().toLowerCase();
+          const filteredProducts = products.filter((p) => {
+            if (productFilter === 'index_ready' && !p.crawlReadiness?.crawlReady) return false;
+            if (productFilter === 'draft' && p.status !== 'draft') return false;
+            if (
+              productFilter === 'blocked' &&
+              !(p.status === 'published' && p.crawlReadiness && !p.crawlReadiness.crawlReady)
+            ) {
+              return false;
+            }
+            if (!queryLower) return true;
+            return (
+              p.title.toLowerCase().includes(queryLower) ||
+              p.sku.toLowerCase().includes(queryLower) ||
+              p.handle.toLowerCase().includes(queryLower)
+            );
+          });
+
+          const indexReadyCount = products.filter((p) => p.crawlReadiness?.crawlReady).length;
+          const blockedCount = products.filter(
+            (p) => p.status === 'published' && p.crawlReadiness && !p.crawlReadiness.crawlReady,
+          ).length;
+
+          return (
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
-              <h2 className="zc-heading" style={{ fontSize: '1.5rem' }}>
-                Product Catalog
-              </h2>
-              <button type="button" className="zc-btn zc-btn--sm" onClick={openNewProduct}>
-                <Plus size={15} /> Add Product
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 18 }}>
+              <div>
+                <h2 className="zc-heading" style={{ fontSize: '1.5rem' }}>
+                  Product Catalog
+                </h2>
+                <p style={{ fontSize: '0.84rem', color: 'var(--zc-muted)', marginTop: 2 }}>
+                  Publishing a product immediately activates SSR HTML, canonical meta, JSON-LD schema, internal collection links, and <code>/sitemap.xml</code>.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <a
+                  href="/sitemap.xml"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="zc-btn zc-btn--outline zc-btn--sm"
+                >
+                  <Globe size={14} /> View Sitemap XML
+                </a>
+                <button type="button" className="zc-btn zc-btn--sm" onClick={openNewProduct}>
+                  <Plus size={15} /> Add Product
+                </button>
+              </div>
             </div>
 
             {showProductForm && (
               <form onSubmit={handleSaveProduct} className="zc-card-panel" style={{ marginBottom: 24 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
                   <h3 className="zc-heading" style={{ fontSize: '1.3rem' }}>
                     {editingProductId ? 'Edit Product' : 'New Product'}
                   </h3>
-                  <button type="button" className="zc-btn zc-btn--text" onClick={() => setShowProductForm(false)}>
-                    Cancel
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--secondary zc-btn--sm"
+                      onClick={autoFillProductSeo}
+                    >
+                      <Sparkles size={14} /> Auto-Fill SEO &amp; Slug
+                    </button>
+                    <button type="button" className="zc-btn zc-btn--text" onClick={() => setShowProductForm(false)}>
+                      Cancel
+                    </button>
+                  </div>
                 </div>
+
+                {pStatus === 'published' && categoryIsDraft && (
+                  <div className="zc-alert zc-alert--error" style={{ marginBottom: 16 }}>
+                    Assigned category <strong>{selectedCategory?.name}</strong> is currently <strong>Draft</strong>. Publish that category or pick a published category so this product is immediately crawl &amp; index ready.
+                  </div>
+                )}
 
                 <div className="zc-form-grid">
                   <div className="zc-field">
@@ -1024,7 +1250,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <input className="zc-input" required value={pTitle} onChange={(e) => setPTitle(e.target.value)} />
                   </div>
                   <div className="zc-field">
-                    <label className="zc-label">URL Slug</label>
+                    <label className="zc-label">URL Slug (Canonical: /products/{effectivePreviewSlug})</label>
                     <input className="zc-input" value={pSlug} onChange={(e) => setPSlug(e.target.value)} placeholder="auto-generated-from-title" />
                   </div>
                   <div className="zc-field">
@@ -1034,8 +1260,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   <div className="zc-field">
                     <label className="zc-label">Category *</label>
                     <select className="zc-input" required value={pCategoryId} onChange={(e) => setPCategoryId(e.target.value)}>
+                      <option value="">-- Select Category --</option>
                       {categories.map((c) => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
+                        <option key={c.id} value={c.id}>
+                          {c.name}{c.status === 'draft' ? ' (Draft — Hidden)' : ''}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -1047,7 +1276,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <label className="zc-label">Status</label>
                     <select className="zc-input" value={pStatus} onChange={(e) => setPStatus(e.target.value as ProductStatus)}>
                       <option value="published">Published (Live &amp; SEO Indexed)</option>
-                      <option value="draft">Draft (Hidden)</option>
+                      <option value="draft">Draft (Hidden / Noindex)</option>
                     </select>
                   </div>
                   <div className="zc-field">
@@ -1064,7 +1293,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   </div>
                   <div className="zc-field zc-field--full">
                     <label className="zc-label">Full Description *</label>
-                    <textarea className="zc-textarea" required value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
+                    <textarea className="zc-textarea" required minLength={5} value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
                   </div>
                   <div className="zc-field">
                     <label className="zc-label">Fabric &amp; Feel</label>
@@ -1085,7 +1314,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   <div className="zc-field zc-field--full">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
                       <label className="zc-label" style={{ marginBottom: 0 }}>
-                        Image Gallery URLs (one per line — first is primary)
+                        Image Gallery URLs (one per line — first is primary) *
                       </label>
                       <label className="zc-btn zc-btn--secondary zc-btn--sm" style={{ cursor: 'pointer' }}>
                         <Upload size={14} />
@@ -1104,22 +1333,50 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                       </label>
                     </div>
                     <textarea className="zc-textarea" style={{ minHeight: 74 }} required value={pGalleryText} onChange={(e) => setPGalleryText(e.target.value)} />
-                    {pGalleryText.trim() && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-                        {pGalleryText
-                          .split('\n')
-                          .map((s) => s.trim())
-                          .filter(Boolean)
-                          .slice(0, 6)
-                          .map((url, idx) => (
+                    {galleryList.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
+                        {galleryList.slice(0, 8).map((url, idx) => (
+                          <div key={`${url}-${idx}`} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
                             <img
-                              key={`${url}-${idx}`}
                               src={url}
                               alt={`Preview ${idx + 1}`}
                               className="zc-admin-thumb"
-                              style={{ width: 52, height: 64, objectFit: 'cover', borderRadius: 8 }}
+                              style={{
+                                width: 58,
+                                height: 70,
+                                objectFit: 'cover',
+                                borderRadius: 8,
+                                border: idx === 0 ? '2px solid var(--zc-primary)' : '1px solid var(--zc-line)',
+                              }}
                             />
-                          ))}
+                            <div style={{ display: 'flex', gap: 4, fontSize: '0.7rem' }}>
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--text"
+                                  style={{ padding: '2px 4px', fontSize: '0.7rem' }}
+                                  onClick={() => {
+                                    const reordered = [url, ...galleryList.filter((_, i) => i !== idx)];
+                                    setPGalleryText(reordered.join('\n'));
+                                  }}
+                                >
+                                  Primary
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="zc-btn zc-btn--text"
+                                style={{ padding: '2px 4px', fontSize: '0.7rem', color: 'var(--zc-primary)' }}
+                                onClick={() => {
+                                  const next = galleryList.filter((_, i) => i !== idx);
+                                  setPGalleryText(next.join('\n'));
+                                }}
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -1191,23 +1448,51 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <input className="zc-input" value={pAudienceTags} onChange={(e) => setPAudienceTags(e.target.value)} placeholder="Teachers, Librarians, College Students" />
                   </div>
                   <div className="zc-field">
-                    <label className="zc-label">SEO Title</label>
-                    <input className="zc-input" value={pSeoTitle} onChange={(e) => setPSeoTitle(e.target.value)} />
+                    <label className="zc-label">
+                      SEO Title <span style={{ color: 'var(--zc-muted)', fontWeight: 400 }}>({effectiveSeoTitleLen}/60 chars)</span>
+                    </label>
+                    <input className="zc-input" value={pSeoTitle} onChange={(e) => setPSeoTitle(e.target.value)} placeholder="Defaults cleanly from product title" />
                   </div>
                   <div className="zc-field">
-                    <label className="zc-label">Meta Description</label>
-                    <input className="zc-input" value={pMetaDesc} onChange={(e) => setPMetaDesc(e.target.value)} />
+                    <label className="zc-label">
+                      Meta Description <span style={{ color: 'var(--zc-muted)', fontWeight: 400 }}>({effectiveMetaLen}/160 chars)</span>
+                    </label>
+                    <input className="zc-input" value={pMetaDesc} onChange={(e) => setPMetaDesc(e.target.value)} placeholder="Defaults cleanly from short/full description" />
                   </div>
                 </div>
 
                 <div style={{ marginTop: 22, paddingTop: 18, borderTop: '1px solid var(--zc-line)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
                     <h4 className="zc-heading" style={{ fontSize: '1.15rem' }}>
                       Size &amp; Color Variants ({pVariants.length})
                     </h4>
-                    <button type="button" className="zc-btn zc-btn--secondary zc-btn--sm" onClick={generateVariantMatrix}>
-                      Generate Matrix from Colors/Sizes
-                    </button>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--outline zc-btn--sm"
+                        onClick={() => {
+                          const base = (pSku || 'ZC-NEW').trim().toUpperCase();
+                          setPVariants((prev) => [
+                            ...prev,
+                            {
+                              sku: `${base}-V${prev.length + 1}`,
+                              size: 'M',
+                              color: pColorsText.split(',')[0]?.trim() || 'Default',
+                              regularPrice: Number(pRegularPrice) || 68,
+                              salePrice: pSalePrice.trim() ? Number(pSalePrice) : null,
+                              stock: 10,
+                              lowStockThreshold: 5,
+                              isActive: true,
+                            },
+                          ]);
+                        }}
+                      >
+                        <Plus size={14} /> Add Variant Row
+                      </button>
+                      <button type="button" className="zc-btn zc-btn--secondary zc-btn--sm" onClick={generateVariantMatrix}>
+                        Generate Matrix from Colors/Sizes
+                      </button>
+                    </div>
                   </div>
 
                   <div className="zc-table-wrap">
@@ -1220,13 +1505,35 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                           <th>Regular ($)</th>
                           <th>Sale ($)</th>
                           <th>Stock</th>
+                          <th></th>
                         </tr>
                       </thead>
                       <tbody>
                         {pVariants.map((v, idx) => (
                           <tr key={`${v.color}-${v.size}-${idx}`}>
-                            <td>{v.color}</td>
-                            <td>{v.size}</td>
+                            <td>
+                              <input
+                                className="zc-input zc-input--sm"
+                                value={v.color}
+                                onChange={(e) => {
+                                  const next = [...pVariants];
+                                  next[idx] = { ...v, color: e.target.value };
+                                  setPVariants(next);
+                                }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                className="zc-input zc-input--sm"
+                                style={{ width: 68 }}
+                                value={v.size}
+                                onChange={(e) => {
+                                  const next = [...pVariants];
+                                  next[idx] = { ...v, size: e.target.value };
+                                  setPVariants(next);
+                                }}
+                              />
+                            </td>
                             <td>
                               <input
                                 className="zc-input zc-input--sm"
@@ -1242,6 +1549,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               <input
                                 type="number"
                                 step="0.01"
+                                min="0.01"
                                 className="zc-input zc-input--sm"
                                 value={v.regularPrice}
                                 onChange={(e) => {
@@ -1255,6 +1563,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               <input
                                 type="number"
                                 step="0.01"
+                                min="0"
                                 className="zc-input zc-input--sm"
                                 value={v.salePrice ?? ''}
                                 onChange={(e) => {
@@ -1277,6 +1586,18 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                                 }}
                               />
                             </td>
+                            <td>
+                              {pVariants.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="zc-icon-btn"
+                                  title="Remove variant row"
+                                  onClick={() => setPVariants((prev) => prev.filter((_, i) => i !== idx))}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1284,9 +1605,12 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   </div>
                 </div>
 
-                <div style={{ marginTop: 20, display: 'flex', gap: 12 }}>
+                <div style={{ marginTop: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                   <button type="submit" className="zc-btn">
-                    {editingProductId ? 'Save Changes' : 'Create Product'}
+                    {editingProductId ? 'Save Changes' : pStatus === 'published' ? 'Create & Publish Live' : 'Save as Draft'}
+                  </button>
+                  <button type="button" className="zc-btn zc-btn--text" onClick={() => setShowProductForm(false)}>
+                    Cancel
                   </button>
                 </div>
               </form>
@@ -1328,7 +1652,122 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               </div>
             )}
 
+            {inspectedSeo && (
+              <div
+                className="zc-card-panel"
+                style={{
+                  marginBottom: 18,
+                  border: inspectedSeo.report.crawlReady
+                    ? '1px solid #16a34a'
+                    : '1px solid var(--zc-primary)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {inspectedSeo.report.crawlReady ? (
+                        <CheckCircle2 size={18} style={{ color: '#16a34a' }} />
+                      ) : (
+                        <AlertTriangle size={18} style={{ color: 'var(--zc-primary)' }} />
+                      )}
+                      <h3 className="zc-heading" style={{ fontSize: '1.15rem' }}>
+                        Crawl &amp; Index Readiness: {inspectedSeo.productTitle}
+                      </h3>
+                      <span className={`zc-status-pill ${inspectedSeo.report.crawlReady ? 'zc-status-pill--ok' : ''}`}>
+                        {inspectedSeo.report.crawlReady ? 'Index & Crawl Ready' : 'Not Indexable'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.84rem', color: 'var(--zc-muted)', marginTop: 6 }}>
+                      Robots: <code>{inspectedSeo.report.robots}</code> · Canonical:{' '}
+                      <a href={`/products/${encodeURIComponent(inspectedSeo.report.slug)}`} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'underline' }}>
+                        {inspectedSeo.report.canonicalUrl}
+                      </a>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {inspectedSeo.report.crawlReady && (
+                      <a
+                        href={`/products/${encodeURIComponent(inspectedSeo.report.slug)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="zc-btn zc-btn--secondary zc-btn--sm"
+                      >
+                        <ExternalLink size={13} /> Open Live Page
+                      </a>
+                    )}
+                    <button type="button" className="zc-btn zc-btn--text" onClick={() => setInspectedSeo(null)}>
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  <span className={`zc-state-tag ${inspectedSeo.report.checks.published ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                    {inspectedSeo.report.checks.published ? 'Published' : 'Draft'}
+                  </span>
+                  <span className={`zc-state-tag ${inspectedSeo.report.checks.categoryPublished ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                    {inspectedSeo.report.checks.categoryPublished ? 'Category Live' : 'Category Draft/Missing'}
+                  </span>
+                  <span className={`zc-state-tag ${inspectedSeo.report.checks.inSitemap ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                    {inspectedSeo.report.checks.inSitemap ? 'In /sitemap.xml' : 'Excluded from Sitemap'}
+                  </span>
+                  <span className={`zc-state-tag ${inspectedSeo.report.checks.internalLinksReady ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                    {inspectedSeo.report.checks.internalLinksReady ? 'SSR Links Active' : 'No SSR Links'}
+                  </span>
+                  <span className={`zc-state-tag ${inspectedSeo.report.jsonLdReady ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                    {inspectedSeo.report.jsonLdReady ? 'JSON-LD Schema Ready' : 'JSON-LD Inactive'}
+                  </span>
+                  <span className={`zc-state-tag ${inspectedSeo.report.checks.hasImage ? 'zc-state-tag--ready' : 'zc-state-tag--in_design'}`}>
+                    {inspectedSeo.report.checks.hasImage ? 'Image Ready' : 'Missing Image'}
+                  </span>
+                </div>
+
+                {inspectedSeo.report.blockingReasons.length > 0 && (
+                  <div style={{ marginTop: 10, fontSize: '0.86rem', color: 'var(--zc-primary)' }}>
+                    <strong>Blocking issues:</strong> {inspectedSeo.report.blockingReasons.join(' ')}
+                  </div>
+                )}
+                {inspectedSeo.report.warnings.length > 0 && (
+                  <div style={{ marginTop: 6, fontSize: '0.84rem', color: 'var(--zc-muted)' }}>
+                    <strong>SEO tips:</strong> {inspectedSeo.report.warnings.join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="zc-card-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+                <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 360 }}>
+                  <Search size={15} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--zc-muted)' }} />
+                  <input
+                    className="zc-input"
+                    style={{ paddingLeft: 34 }}
+                    placeholder="Filter by title, SKU, or handle..."
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {(
+                    [
+                      ['all', `All (${products.length})`],
+                      ['index_ready', `Index Ready (${indexReadyCount})`],
+                      ['draft', `Draft (${products.filter((p) => p.status === 'draft').length})`],
+                      ['blocked', `Needs Attention (${blockedCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`zc-chip ${productFilter === key ? 'zc-chip--active' : ''}`}
+                      onClick={() => setProductFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="zc-table-wrap">
                 <table className="zc-table">
                   <thead>
@@ -1338,18 +1777,22 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                       <th>Source</th>
                       <th>Price</th>
                       <th>Stock</th>
-                      <th>Status</th>
+                      <th>Status &amp; Index Readiness</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {products.length === 0 ? (
+                    {filteredProducts.length === 0 ? (
                       <tr>
                         <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: 'var(--zc-muted)' }}>
-                          No products found in the active database.
+                          No matching products found.
                         </td>
                       </tr>
-                    ) : products.map((p) => (
+                    ) : filteredProducts.map((p) => {
+                      const readiness = p.crawlReadiness;
+                      const isIndexReady = Boolean(readiness?.crawlReady);
+                      const isBlocked = p.status === 'published' && readiness && !readiness.crawlReady;
+                      return (
                       <tr key={p.id}>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1404,12 +1847,49 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                         </td>
                         <td>{p.totalStock} units</td>
                         <td>
-                          <span className={`zc-status-pill ${p.status === 'published' ? 'zc-status-pill--ok' : ''}`}>
-                            {p.status}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                            <span className={`zc-status-pill ${p.status === 'published' ? 'zc-status-pill--ok' : ''}`}>
+                              {p.status}
+                            </span>
+                            {isIndexReady ? (
+                              <span className="zc-state-tag zc-state-tag--ready" title="In sitemap.xml, SSR links, JSON-LD, index, follow">
+                                Index &amp; Crawl Ready
+                              </span>
+                            ) : isBlocked ? (
+                              <span
+                                className="zc-state-tag zc-state-tag--hold"
+                                title={readiness?.blockingReasons.join(' ') || 'Blocked from indexing'}
+                              >
+                                Blocked ({readiness?.blockingReasons[0]?.split('—')[0]?.trim() || 'Check SEO'})
+                              </span>
+                            ) : (
+                              <span className="zc-state-tag zc-state-tag--planned">
+                                Noindex (Draft)
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td>
-                          <div style={{ display: 'flex', gap: 6 }}>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="zc-icon-btn"
+                              title="Inspect SEO & Crawl Readiness"
+                              onClick={() => void handleInspectSeo(p)}
+                            >
+                              <Globe size={15} />
+                            </button>
+                            {isIndexReady && (
+                              <a
+                                href={`/products/${encodeURIComponent(p.handle)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="zc-icon-btn"
+                                title="Open live product page"
+                              >
+                                <ExternalLink size={15} />
+                              </a>
+                            )}
                             <button
                               type="button"
                               className="zc-icon-btn"
@@ -1422,28 +1902,50 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               type="button"
                               className="zc-icon-btn"
                               title={p.status === 'published' ? 'Unpublish' : 'Publish'}
-                              onClick={() => handleToggleProductStatus(p)}
+                              onClick={() => void handleToggleProductStatus(p)}
                             >
                               {p.status === 'published' ? <EyeOff size={16} /> : <Eye size={16} />}
                             </button>
-                            <button
-                              type="button"
-                              className="zc-icon-btn"
-                              title="Delete"
-                              onClick={() => handleDeleteProduct(p)}
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            {confirmDeleteProductId === p.id ? (
+                              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--sm"
+                                  style={{ padding: '4px 8px', fontSize: '0.75rem' }}
+                                  onClick={() => void handleDeleteProduct(p)}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--text"
+                                  style={{ padding: '2px 6px', fontSize: '0.75rem' }}
+                                  onClick={() => setConfirmDeleteProductId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="zc-icon-btn"
+                                title="Delete"
+                                onClick={() => setConfirmDeleteProductId(p.id)}
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* CATEGORIES */}
         {tab === 'categories' && (
@@ -1508,7 +2010,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     {editingCatId ? 'Update Category' : 'Save Category'}
                   </button>
                   {editingCatId && (
-                    <button type="button" className="zc-btn zc-btn--text" onClick={() => { setEditingCatId(null); setCName(''); setCSlug(''); }}>
+                    <button type="button" className="zc-btn zc-btn--text" onClick={resetCategoryForm}>
                       Cancel
                     </button>
                   )}
@@ -1542,12 +2044,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                         <td>{c.productCount ?? 0}</td>
                         <td><span className={`zc-status-pill ${c.status === 'published' ? 'zc-status-pill--ok' : ''}`}>{c.status}</span></td>
                         <td>
-                          <div style={{ display: 'flex', gap: 4 }}>
+                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                             <button
                               type="button"
                               className="zc-icon-btn"
+                              title="Edit category"
                               onClick={() => {
                                 setEditingCatId(c.id);
+                                setEditingCatSortOrder(c.sortOrder);
                                 setCName(c.name);
                                 setCSlug(c.slug);
                                 setCEyebrow(c.eyebrow);
@@ -1566,22 +2070,45 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                             >
                               <Edit3 size={15} />
                             </button>
-                            <button
-                              type="button"
-                              className="zc-icon-btn"
-                              onClick={async () => {
-                                try {
-                                  await adminApi.deleteCategory(c.id);
-                                  flash('ok', `Deleted category "${c.name}".`);
-                                  await loadAll();
-                                  onCatalogChanged();
-                                } catch (err) {
-                                  flash('error', err instanceof Error ? err.message : 'Unable to delete category.');
-                                }
-                              }}
-                            >
-                              <Trash2 size={15} />
-                            </button>
+                            {confirmDeleteCategoryId === c.id ? (
+                              <div style={{ display: 'flex', gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--sm"
+                                  style={{ padding: '4px 8px', fontSize: '0.75rem' }}
+                                  onClick={async () => {
+                                    try {
+                                      await adminApi.deleteCategory(c.id);
+                                      setConfirmDeleteCategoryId(null);
+                                      flash('ok', `Deleted category "${c.name}".`);
+                                      await loadAll();
+                                      onCatalogChanged();
+                                    } catch (err) {
+                                      flash('error', err instanceof Error ? err.message : 'Unable to delete category.');
+                                    }
+                                  }}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--text"
+                                  style={{ padding: '2px 6px', fontSize: '0.75rem' }}
+                                  onClick={() => setConfirmDeleteCategoryId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="zc-icon-btn"
+                                title="Delete category"
+                                onClick={() => setConfirmDeleteCategoryId(c.id)}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

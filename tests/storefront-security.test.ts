@@ -19,7 +19,13 @@ import {
   verifyPassword,
   verifySessionToken,
 } from '../server/security.ts';
-import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from '../server/seo.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  evaluateProductCrawlReadiness,
+  injectSeoIntoHtml,
+  renderSeoHtml,
+} from '../server/seo.ts';
 import type { DbPromoCode } from '../server/types.ts';
 
 const MOCK_PROVIDERS = {
@@ -275,3 +281,125 @@ test('category counts reflect empty state when only demo products exist and pres
   assert.equal(hydratedProvider.variants[0]?.sku, 'PRV-101-DEFAULT-M');
   assert.equal(hydratedProvider.totalStock, 18);
 });
+
+test('publishing a genuine listing immediately makes it index-ready, crawl-ready, in sitemap.xml, and linked in SSR HTML', () => {
+  const state = createInitialSeedState();
+  const template =
+    '<html><head><!--SSR_SEO_HEAD--><title>Default</title><!--/SSR_SEO_HEAD--></head><body><!--SSR_SEO_NOSCRIPT--></body></html>';
+
+  const newProduct = {
+    ...state.products[0],
+    id: 'prod-instant-seo-1',
+    slug: 'celestial-library-skater-dress',
+    title: 'Celestial Library Skater Dress',
+    sku: 'ZC-LIB-901',
+    category_id: 'cat-skater-dresses',
+    collections: ['all', 'skater-dresses', 'dresses'],
+    department: 'dresses',
+    status: 'draft' as const,
+    is_demo: false,
+    data_source: 'admin' as const,
+    seo_title: 'Celestial Library Skater Dress | Zebra Creation',
+    meta_description: 'Whimsical celestial print skater dress tailored for teachers and book lovers in sizes XS–2XL.',
+  };
+  const newVariant = {
+    ...state.product_variants[0],
+    id: 'var-instant-seo-1',
+    product_id: 'prod-instant-seo-1',
+    sku: 'ZC-LIB-901-BLK-M',
+  };
+  const newInventory = {
+    ...state.inventory[0],
+    id: 'inv-instant-seo-1',
+    variant_id: 'var-instant-seo-1',
+    quantity_available: 12,
+  };
+  const newImage = {
+    id: 'img-instant-seo-1',
+    product_id: 'prod-instant-seo-1',
+    url: '/media/hero_banner_1798357958610.webp',
+    alt_text: 'Celestial Library Skater Dress',
+    is_primary: true,
+    sort_order: 0,
+  };
+
+  state.products.push(newProduct);
+  state.product_variants.push(newVariant);
+  state.inventory.push(newInventory);
+  state.product_images.push(newImage);
+
+  // While draft: excluded from sitemap and not indexable
+  const draftCheck = evaluateProductCrawlReadiness(newProduct, state, 'zebracreation.us', 'https');
+  assert.equal(draftCheck.indexReady, false);
+  assert.equal(draftCheck.crawlReady, false);
+  assert.equal(draftCheck.robots, 'noindex, follow');
+  assert.equal(draftCheck.inSitemap, false);
+
+  // Publish immediately -> indexReady, crawlReady, sitemap, JSON-LD, and SSR links are active
+  newProduct.status = 'published';
+  newProduct.published_at = new Date().toISOString();
+
+  const liveCheck = evaluateProductCrawlReadiness(newProduct, state, 'zebracreation.us', 'https');
+  assert.equal(liveCheck.indexReady, true);
+  assert.equal(liveCheck.crawlReady, true);
+  assert.equal(liveCheck.robots, 'index, follow');
+  assert.equal(liveCheck.inSitemap, true);
+  assert.equal(liveCheck.checks.internalLinksReady, true);
+  assert.equal(liveCheck.jsonLdReady, true);
+  assert.equal(liveCheck.blockingReasons.length, 0);
+
+  const prevAppUrl = process.env.APP_URL;
+  delete process.env.APP_URL;
+  try {
+    const sitemap = buildSitemapXml(state, 'zebracreation.us', 'https');
+    assert.equal(sitemap.includes('/products/celestial-library-skater-dress'), true);
+
+    const productSsr = renderSeoHtml(
+      template,
+      '/products/celestial-library-skater-dress',
+      state,
+      'zebracreation.us',
+      'https',
+    );
+    assert.equal(productSsr.statusCode, 200);
+    assert.match(productSsr.html, /<meta name="robots" content="index, follow" \/>/);
+    assert.match(productSsr.html, /<link rel="canonical" href="https:\/\/zebracreation\.us\/products\/celestial-library-skater-dress" \/>/);
+    assert.match(productSsr.html, /"@type":"Product"/);
+    assert.match(productSsr.html, /"@type":"BreadcrumbList"/);
+    assert.match(productSsr.html, /<meta property="product:price:currency" content="USD" \/>/);
+
+    const homeSsr = renderSeoHtml(template, '/', state, 'zebracreation.us', 'https');
+    assert.equal(homeSsr.statusCode, 200);
+    assert.equal(homeSsr.html.includes('href="/products/celestial-library-skater-dress"'), true);
+
+    const colSsr = renderSeoHtml(template, '/collections/skater-dresses', state, 'zebracreation.us', 'https');
+    assert.equal(colSsr.statusCode, 200);
+    assert.equal(colSsr.html.includes('href="/products/celestial-library-skater-dress"'), true);
+    assert.match(colSsr.html, /"@type":"ItemList"/);
+
+    // If assigned category becomes draft, readiness reports the exact blocker and SSR returns 404/noindex
+    const cat = state.categories.find((c) => c.id === 'cat-skater-dresses')!;
+    cat.status = 'draft';
+    const blockedCheck = evaluateProductCrawlReadiness(newProduct, state, 'zebracreation.us', 'https');
+    assert.equal(blockedCheck.indexReady, false);
+    assert.equal(blockedCheck.checks.categoryPublished, false);
+    assert.ok(blockedCheck.blockingReasons.some((r) => r.includes('Draft')));
+
+    const blockedSsr = renderSeoHtml(
+      template,
+      '/products/celestial-library-skater-dress',
+      state,
+      'zebracreation.us',
+      'https',
+    );
+    assert.equal(blockedSsr.statusCode, 404);
+    assert.match(blockedSsr.html, /<meta name="robots" content="noindex, follow" \/>/);
+  } finally {
+    if (prevAppUrl !== undefined) {
+      process.env.APP_URL = prevAppUrl;
+    } else {
+      delete process.env.APP_URL;
+    }
+  }
+});
+

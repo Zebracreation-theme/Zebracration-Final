@@ -17,6 +17,7 @@ import type {
   OrderTrackingDetails,
   PaymentMethod,
   Product,
+  ProductCrawlReadiness,
   ProductReview,
   ProductReviewSummary,
   ProductStatus,
@@ -273,13 +274,19 @@ export const adminApi = {
       };
     }>('/api/admin/products', {}, 'admin'),
   saveProduct: (payload: Record<string, unknown>) =>
-    apiFetch<{ id: string; slug: string; status: ProductStatus }>(
+    apiFetch<{ id: string; slug: string; status: ProductStatus; crawlReadiness?: ProductCrawlReadiness }>(
       '/api/admin/products',
       { method: 'POST', body: JSON.stringify(payload) },
       'admin',
     ),
+  checkProductSeo: (id: string) =>
+    apiFetch<{ crawlReadiness: ProductCrawlReadiness }>(
+      `/api/admin/products/${encodeURIComponent(id)}/seo-check`,
+      {},
+      'admin',
+    ),
   setProductStatus: (id: string, status: ProductStatus) =>
-    apiFetch<{ ok: boolean; status: ProductStatus }>(
+    apiFetch<{ ok: boolean; status: ProductStatus; crawlReadiness?: ProductCrawlReadiness }>(
       `/api/admin/products/${encodeURIComponent(id)}/status`,
       { method: 'PATCH', body: JSON.stringify({ status }) },
       'admin',

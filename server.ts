@@ -84,7 +84,7 @@ import {
   verifySessionToken,
   type SessionPayload,
 } from './server/security.ts';
-import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo.ts';
+import { buildRobotsTxt, buildSitemapXml, evaluateProductCrawlReadiness, renderSeoHtml } from './server/seo.ts';
 import {
   computeRealProductSales,
   getCurrentSeasonSlug,
@@ -333,6 +333,7 @@ async function startServer() {
   app.get('/robots.txt', (req, res) => {
     const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
     const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     res.type('text/plain').send(buildRobotsTxt(host, proto));
   });
 
@@ -341,6 +342,7 @@ async function startServer() {
       const state = await readStore();
       const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
       const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.type('application/xml').send(buildSitemapXml(state, host, proto));
     } catch {
       res.status(500).type('text/plain').send('Failed to generate sitemap');
@@ -2111,8 +2113,10 @@ async function startServer() {
   });
 
   // Admin Products CRUD
-  app.get('/api/admin/products', requireAdmin, async (_req, res) => {
+  app.get('/api/admin/products', requireAdmin, async (req, res) => {
     const state = await readStore();
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
     const seedIds = getSeedProductIds();
     const storageMode = getStorageMode();
     const databaseConnected = storageMode === 'supabase';
@@ -2140,6 +2144,7 @@ async function startServer() {
         isDemo: explicitDemo,
         dataSource: p.data_source,
         seedAuditMatch,
+        crawlReadiness: evaluateProductCrawlReadiness(p, state, host, proto),
       };
     });
     res.json({
@@ -2262,15 +2267,25 @@ async function startServer() {
       return;
     }
     const id = data.id?.trim() || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const slug = sanitizeSlug(data.slug || data.title);
+    const slug = sanitizeSlug(data.slug || data.title) || sanitizeSlug(data.sku) || sanitizeSlug(id) || `product-${Date.now()}`;
     const cat = state.categories.find((c) => c.id === data.categoryId);
     if (!cat) {
       res.status(400).json({ error: 'Selected category does not exist.' });
       return;
     }
-    const existingCollections = new Set(data.collections ?? ['all']);
+    const existingProd = state.products.find((p) => p.id === id);
+    const existingCollections = new Set(data.collections ?? existingProd?.collections ?? ['all']);
     existingCollections.add('all');
     existingCollections.add(cat.slug);
+    if (cat.parent_id) {
+      const parentCat = state.categories.find((c) => c.id === cat.parent_id);
+      if (parentCat?.slug) {
+        existingCollections.add(parentCat.slug);
+      }
+    }
+    if (data.department?.trim()) {
+      existingCollections.add(sanitizeSlug(data.department));
+    }
 
     // Ensure unique slug & SKU
     const dupSlug = state.products.find((p) => p.slug === slug && p.id !== id);
@@ -2284,7 +2299,6 @@ async function startServer() {
       return;
     }
 
-    const existingProd = state.products.find((p) => p.id === id);
     const dbProduct = {
       id,
       slug,
@@ -2338,7 +2352,7 @@ async function startServer() {
           : 'admin'),
       published_at:
         data.status === 'published'
-          ? (existingProd?.published_at ?? now)
+          ? (existingProd?.published_at || now)
           : existingProd?.published_at,
       created_at: existingProd?.created_at ?? now,
       updated_at: now,
@@ -2388,11 +2402,28 @@ async function startServer() {
 
     try {
       await upsertProductBundle({ product: dbProduct, images, variants, inventory });
-      res.status(data.id ? 200 : 201).json({ id, slug, status: dbProduct.status });
+      const freshState = await readStore();
+      const savedProd = freshState.products.find((p) => p.id === id) ?? dbProduct;
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const crawlReadiness = evaluateProductCrawlReadiness(savedProd, freshState, host, proto);
+      res.status(data.id ? 200 : 201).json({ id, slug, status: dbProduct.status, crawlReadiness });
     } catch (err) {
       console.error('Save product error:', err);
       res.status(500).json({ error: 'Unable to save product.' });
     }
+  });
+
+  app.get('/api/admin/products/:id/seo-check', requireAdmin, async (req, res) => {
+    const state = await readStore();
+    const prod = state.products.find((p) => p.id === String(req.params.id));
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    res.json({ crawlReadiness: evaluateProductCrawlReadiness(prod, state, host, proto) });
   });
 
   app.patch('/api/admin/products/:id/status', requireAdmin, async (req, res) => {
@@ -2407,7 +2438,11 @@ async function startServer() {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    res.json({ ok: true, status: updated.status });
+    const freshState = await readStore();
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    const crawlReadiness = evaluateProductCrawlReadiness(updated, freshState, host, proto);
+    res.json({ ok: true, status: updated.status, crawlReadiness });
   });
 
   app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
@@ -2480,7 +2515,12 @@ async function startServer() {
     const state = await readStore();
     const id = d.id?.trim() || `cat-${Date.now()}`;
     const existingCat = state.categories.find((c) => c.id === id);
-    const slug = sanitizeSlug(d.slug || d.name);
+    const slug = sanitizeSlug(d.slug || d.name) || sanitizeSlug(id) || `category-${Date.now()}`;
+    const dupCatSlug = state.categories.find((c) => c.slug === slug && c.id !== id);
+    if (dupCatSlug) {
+      res.status(409).json({ error: `Category URL slug "${slug}" is already used by "${dupCatSlug.name}".` });
+      return;
+    }
     const saved = await upsertCategory({
       id,
       slug,
@@ -3197,8 +3237,9 @@ async function startServer() {
         const state = await readStore();
         const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
         const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-        const html = injectSeoIntoHtml(transformed, req.path, state, host, proto);
-        res.status(200).type('html').send(html);
+        const rendered = renderSeoHtml(transformed, req.path, state, host, proto);
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.status(rendered.statusCode).type('html').send(rendered.html);
       } catch (err) {
         next(err);
       }
@@ -3224,9 +3265,9 @@ async function startServer() {
         const state = await readStore();
         const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
         const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-        const html = injectSeoIntoHtml(rawTemplate, req.path, state, host, proto);
-        res.setHeader('Cache-Control', 'no-cache');
-        res.status(200).type('html').send(html);
+        const rendered = renderSeoHtml(rawTemplate, req.path, state, host, proto);
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.status(rendered.statusCode).type('html').send(rendered.html);
       } catch {
         res.status(500).send('Application unavailable.');
       }

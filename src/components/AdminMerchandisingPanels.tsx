@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Calendar, GraduationCap, Home } from 'lucide-react';
 import { adminApi } from '../lib/api';
@@ -85,6 +85,11 @@ export function AdminSeasonalPanel({
         indexable: d.indexable,
       });
       onFlash('ok', `Updated "${c.name}" schedule & status.`);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[c.id];
+        return next;
+      });
       await onRefresh();
     } catch (err) {
       onFlash('error', err instanceof Error ? err.message : 'Unable to save campaign.');
@@ -234,6 +239,9 @@ export function AdminBtsAndHomePanel({
   onFlash,
 }: AdminBtsAndHomePanelProps) {
   const [homeDraft, setHomeDraft] = useState<HomeContent>(homeContent);
+  useEffect(() => {
+    setHomeDraft(homeContent);
+  }, [homeContent]);
   const [savingHome, setSavingHome] = useState(false);
   const [savingCode, setSavingCode] = useState<string | null>(null);
   const [matrixDrafts, setMatrixDrafts] = useState<
