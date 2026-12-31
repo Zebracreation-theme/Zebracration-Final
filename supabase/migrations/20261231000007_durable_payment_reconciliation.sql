@@ -116,6 +116,15 @@ BEGIN
   )
   RETURNING * INTO v_case;
 
+  -- Keep the customer-facing order pending instead of showing it as cancelled
+  -- after a provider has positively confirmed the charge. Inventory remains unreserved.
+  UPDATE public.orders
+  SET payment_status = 'authorized',
+      order_status = 'Pending',
+      updated_at = NOW()
+  WHERE id = p_order_id
+    AND payment_status NOT IN ('paid', 'refunded');
+
   RETURN jsonb_build_object('status', 'recorded', 'case', to_jsonb(v_case));
 EXCEPTION
   WHEN unique_violation THEN
