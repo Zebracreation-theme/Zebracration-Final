@@ -1,7 +1,9 @@
 import type {
   AdminOverview,
+  AdminReviewRecord,
   CategoryRecord,
   CheckoutQuote,
+  ContactMessageRecord,
   CustomerOrderSummary,
   CustomerUser,
   DiscountRule,
@@ -14,6 +16,7 @@ import type {
   ProductReview,
   ProductReviewSummary,
   ProductStatus,
+  PromoCode,
   StoreSettings,
 } from '../types/store';
 
@@ -95,10 +98,14 @@ export const storefrontApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getCheckoutQuote: (items: Array<{ variantId: string; quantity: number }>, stateCode: string) =>
+  getCheckoutQuote: (
+    items: Array<{ variantId: string; quantity: number }>,
+    stateCode: string,
+    promoCode?: string,
+  ) =>
     apiFetch<{ quote: CheckoutQuote }>('/api/checkout/quote', {
       method: 'POST',
-      body: JSON.stringify({ items, stateCode }),
+      body: JSON.stringify({ items, stateCode, promoCode: promoCode?.trim() || undefined }),
     }),
   createOrder: (payload: {
     items: Array<{ variantId: string; quantity: number }>;
@@ -114,6 +121,7 @@ export const storefrontApi = {
     };
     paymentMethod: PaymentMethod;
     notes?: string;
+    promoCode?: string;
   }) =>
     apiFetch<{
       orderId: string;
@@ -268,6 +276,34 @@ export const adminApi = {
   deleteDiscount: (id: string) =>
     apiFetch<{ ok: boolean }>(
       `/api/admin/discounts/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'admin',
+    ),
+  getPromos: () => apiFetch<{ promos: PromoCode[] }>('/api/admin/promos', {}, 'admin'),
+  savePromo: (payload: Record<string, unknown>) =>
+    apiFetch<{ promo: PromoCode }>(
+      '/api/admin/promos',
+      { method: 'POST', body: JSON.stringify(payload) },
+      'admin',
+    ),
+  deletePromo: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/promos/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'admin',
+    ),
+  getReviews: () => apiFetch<{ reviews: AdminReviewRecord[] }>('/api/admin/reviews', {}, 'admin'),
+  deleteReview: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/reviews/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'admin',
+    ),
+  getMessages: () =>
+    apiFetch<{ messages: ContactMessageRecord[] }>('/api/admin/messages', {}, 'admin'),
+  deleteMessage: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/messages/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
       'admin',
     ),

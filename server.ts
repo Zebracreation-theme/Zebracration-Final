@@ -13,16 +13,22 @@ import {
   createProductReview,
   createSupabaseAuthClient,
   deleteCategoryById,
+  deleteContactMessageById,
   deleteDiscountRuleById,
   deleteProductById,
+  deleteProductReviewById,
+  deletePromoCodeById,
   finalizePaidOrder,
   findOrderWithItemsByNumber,
   findPublishedProductById,
+  getAllProductReviews,
   getOrdersForCustomer,
   getProductReviews,
+  getPromoCodes,
   getStorageMode,
   getSupabaseAdmin,
   hasVerifiedPurchaseForProduct,
+  incrementPromoCodeUse,
   isSupabaseConfigured,
   readStore,
   saveAdminRecord,
@@ -35,6 +41,7 @@ import {
   upsertCategory,
   upsertDiscountRule,
   upsertProductBundle,
+  upsertPromoCode,
 } from './server/db.ts';
 import {
   buildServerQuote,
@@ -73,12 +80,15 @@ import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
 import type { DbOrder, DbOrderItem, DbProductImage, DbProductReview, DbProductVariant, DbInventory } from './server/types.ts';
 import type {
+  AdminReviewRecord,
+  ContactMessageRecord,
   CustomerOrderSummary,
   OrderTrackingCarrier,
   OrderTrackingDetails,
   OrderTrackingStep,
   ProductReview,
   ProductReviewSummary,
+  PromoCode,
 } from './src/types/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -415,6 +425,7 @@ async function startServer() {
       .min(1)
       .max(50),
     stateCode: z.string().trim().max(2).optional().default(''),
+    promoCode: z.string().trim().max(32).optional().default(''),
   });
 
   app.post('/api/checkout/quote', checkoutLimiter, async (req, res) => {
@@ -429,12 +440,14 @@ async function startServer() {
       return;
     }
     try {
-      const state = await readStore();
+      const [state, promos] = await Promise.all([readStore(), getPromoCodes()]);
       const { quote, error } = buildServerQuote(
         state,
         parsed.data.items,
         stateCode,
         getPaymentProviderConfig(),
+        parsed.data.promoCode,
+        promos,
       );
       if (error || !quote) {
         res.status(409).json({ error: error || 'Unable to calculate order total.' });
@@ -468,6 +481,7 @@ async function startServer() {
     }),
     paymentMethod: z.enum(['paypal', 'stripe', 'payoneer']),
     notes: z.string().trim().max(500).optional().default(''),
+    promoCode: z.string().trim().max(32).optional().default(''),
   });
 
   app.post('/api/checkout/create-order', checkoutLimiter, async (req, res) => {
@@ -478,7 +492,7 @@ async function startServer() {
       return;
     }
 
-    const { items, customer, paymentMethod, notes } = parsed.data;
+    const { items, customer, paymentMethod, notes, promoCode } = parsed.data;
     const stateCode = customer.state.toUpperCase();
     if (!US_STATE_CODES.has(stateCode)) {
       res.status(400).json({ error: 'We currently ship exclusively to the 50 US states and DC.' });
@@ -513,7 +527,7 @@ async function startServer() {
 
     try {
       // Enforce server-side geo block on checkout when enabled
-      const state = await readStore();
+      const [state, promos] = await Promise.all([readStore(), getPromoCodes()]);
       const detectedCountry = detectVisitorCountry(req.headers);
       if (
         (state.store_settings.enforce_us_geo_restriction || process.env.ENFORCE_US_GEO_RESTRICTION === 'true') &&
@@ -529,9 +543,15 @@ async function startServer() {
         items,
         stateCode,
         getPaymentProviderConfig(),
+        promoCode,
+        promos,
       );
       if (quoteErr || !quote) {
         res.status(409).json({ error: quoteErr || 'Inventory check failed.' });
+        return;
+      }
+      if (promoCode.trim() && quote.promoError) {
+        res.status(400).json({ error: quote.promoError });
         return;
       }
 
@@ -576,7 +596,9 @@ async function startServer() {
         order_status: 'Pending',
         payment_reference_id: null,
         tracking_number: null,
-        notes,
+        notes: quote.appliedPromoCode
+          ? `${notes ? `${notes}\n` : ''}[Promo Code: ${quote.appliedPromoCode} (−$${(quote.promoDiscountAmount ?? 0).toFixed(2)})]`
+          : notes,
         created_at: now,
         updated_at: now,
       };
@@ -610,6 +632,10 @@ async function startServer() {
         order: dbOrder,
         items: dbItems,
       });
+
+      if (quote.appliedPromoCode) {
+        await incrementPromoCodeUse(quote.appliedPromoCode);
+      }
 
       const origin = resolveAppOrigin(req);
       const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(savedOrder.order_number)}`;
@@ -2064,6 +2090,186 @@ async function startServer() {
   app.delete('/api/admin/discounts/:id', requireAdmin, async (req, res) => {
     await deleteDiscountRuleById(String(req.params.id));
     res.json({ ok: true });
+  });
+
+  // Admin Checkout Promo Codes
+  function mapPromo(p: Awaited<ReturnType<typeof getPromoCodes>>[number]): PromoCode {
+    return {
+      id: p.id,
+      code: p.code,
+      description: p.description,
+      discountType: p.discount_type,
+      value: Number(p.value),
+      minOrderAmount: Number(p.min_order_amount ?? 0),
+      maxUses: p.max_uses,
+      usesCount: Number(p.uses_count ?? 0),
+      startsAt: p.starts_at,
+      expiresAt: p.expires_at,
+      isEnabled: Boolean(p.is_enabled),
+      createdAt: p.created_at,
+      updatedAt: p.updated_at,
+    };
+  }
+
+  const promoSchema = z.object({
+    id: z.string().optional(),
+    code: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .min(3, 'Promo code must be at least 3 characters.')
+      .max(32)
+      .regex(/^[A-Z0-9_-]+$/, 'Use only letters, numbers, hyphens, or underscores.'),
+    description: z.string().trim().max(200).optional().default(''),
+    discountType: z.enum(['percentage', 'fixed']),
+    value: z.number().positive('Discount value must be greater than zero.').max(1000),
+    minOrderAmount: z.number().min(0).max(10000).optional().default(0),
+    maxUses: z.number().int().positive().max(1_000_000).nullable().optional().default(null),
+    startsAt: z.string().nullable().optional().default(null),
+    expiresAt: z.string().nullable().optional().default(null),
+    isEnabled: z.boolean().default(true),
+  });
+
+  app.get('/api/admin/promos', requireAdmin, async (_req, res) => {
+    try {
+      const list = await getPromoCodes();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ promos: list.map(mapPromo) });
+    } catch (err) {
+      console.error('Admin promos GET error:', err);
+      res.status(500).json({ error: 'Unable to load promo codes.' });
+    }
+  });
+
+  app.post('/api/admin/promos', requireAdmin, async (req, res) => {
+    const parsed = promoSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid promo code.' });
+      return;
+    }
+    const p = parsed.data;
+    if (p.discountType === 'percentage' && p.value > 95) {
+      res.status(400).json({ error: 'Percentage discount cannot exceed 95%.' });
+      return;
+    }
+    try {
+      const existingList = await getPromoCodes();
+      const duplicate = existingList.find(
+        (x) => x.code.toUpperCase() === p.code && x.id !== p.id,
+      );
+      if (duplicate) {
+        res.status(409).json({ error: `Promo code "${p.code}" already exists.` });
+        return;
+      }
+      const existing = p.id ? existingList.find((x) => x.id === p.id) : undefined;
+      const now = new Date().toISOString();
+      const saved = await upsertPromoCode({
+        id: existing?.id ?? `promo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        code: p.code,
+        description: p.description,
+        discount_type: p.discountType,
+        value: p.value,
+        min_order_amount: p.minOrderAmount,
+        max_uses: p.maxUses ?? null,
+        uses_count: existing?.uses_count ?? 0,
+        starts_at: p.startsAt || null,
+        expires_at: p.expiresAt || null,
+        is_enabled: p.isEnabled,
+        created_at: existing?.created_at ?? now,
+        updated_at: now,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(existing ? 200 : 201).json({ promo: mapPromo(saved) });
+    } catch (err) {
+      console.error('Admin promo save error:', err);
+      const msg = err instanceof Error && err.message.includes('table missing')
+        ? 'Promo codes table is not yet initialized in Supabase.'
+        : 'Unable to save promo code.';
+      res.status(err instanceof Error && err.message.includes('table missing') ? 503 : 500).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/admin/promos/:id', requireAdmin, async (req, res) => {
+    try {
+      await deletePromoCodeById(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin promo delete error:', err);
+      res.status(500).json({ error: 'Unable to delete promo code.' });
+    }
+  });
+
+  // Admin Product Review Moderation
+  app.get('/api/admin/reviews', requireAdmin, async (_req, res) => {
+    try {
+      const [rows, state] = await Promise.all([getAllProductReviews(), readStore()]);
+      const productMap = new Map(state.products.map((p) => [p.id, p]));
+      const reviews: AdminReviewRecord[] = rows.map((row) => {
+        const prod = productMap.get(row.product_id);
+        return {
+          ...mapPublicReview(row),
+          productTitle: prod?.title ?? row.product_id,
+          productHandle: prod?.slug ?? '',
+        };
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ reviews });
+    } catch (err) {
+      console.error('Admin reviews GET error:', err);
+      res.status(500).json({ error: 'Unable to load product reviews.' });
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Review ID is required.' });
+        return;
+      }
+      await deleteProductReviewById(id);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin review DELETE error:', err);
+      res.status(500).json({ error: 'Unable to delete review.' });
+    }
+  });
+
+  // Admin Contact Messages Inbox
+  app.get('/api/admin/messages', requireAdmin, async (_req, res) => {
+    try {
+      const state = await readStore();
+      const messages: ContactMessageRecord[] = [...state.contact_messages]
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((m) => ({
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          subject: m.subject,
+          message: m.message,
+          createdAt: m.created_at,
+        }));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ messages });
+    } catch (err) {
+      console.error('Admin messages GET error:', err);
+      res.status(500).json({ error: 'Unable to load contact messages.' });
+    }
+  });
+
+  app.delete('/api/admin/messages/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Message ID is required.' });
+        return;
+      }
+      await deleteContactMessageById(id);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin message DELETE error:', err);
+      res.status(500).json({ error: 'Unable to delete contact message.' });
+    }
   });
 
   // Admin Orders Management

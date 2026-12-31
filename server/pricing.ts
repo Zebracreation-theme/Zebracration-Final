@@ -15,6 +15,7 @@ import type {
   DbProduct,
   DbProductImage,
   DbProductVariant,
+  DbPromoCode,
   DbStoreSettings,
   LocalStoreState,
 } from './types.ts';
@@ -234,11 +235,66 @@ export interface QuoteInputItem {
   quantity: number;
 }
 
+export function evaluatePromoCode(
+  promoCodeRaw: string | undefined,
+  promoCodes: DbPromoCode[],
+  subtotalAfterItemDiscounts: number,
+  now = new Date(),
+): { appliedCode: string | null; discountAmount: number; error: string | null } {
+  const cleaned = promoCodeRaw?.trim().toUpperCase() ?? '';
+  if (!cleaned) {
+    return { appliedCode: null, discountAmount: 0, error: null };
+  }
+
+  const matched = promoCodes.find((p) => p.code.trim().toUpperCase() === cleaned);
+  if (!matched || !matched.is_enabled) {
+    return { appliedCode: null, discountAmount: 0, error: 'That promo code is invalid or inactive.' };
+  }
+  if (matched.starts_at) {
+    const start = new Date(matched.starts_at);
+    if (!Number.isNaN(start.getTime()) && now < start) {
+      return { appliedCode: null, discountAmount: 0, error: 'This promo code is not active yet.' };
+    }
+  }
+  if (matched.expires_at) {
+    const end = new Date(matched.expires_at);
+    if (!Number.isNaN(end.getTime()) && now > end) {
+      return { appliedCode: null, discountAmount: 0, error: 'This promo code has expired.' };
+    }
+  }
+  if (matched.max_uses !== null && matched.uses_count >= matched.max_uses) {
+    return { appliedCode: null, discountAmount: 0, error: 'This promo code has reached its usage limit.' };
+  }
+  if (matched.min_order_amount > 0 && subtotalAfterItemDiscounts < matched.min_order_amount) {
+    return {
+      appliedCode: null,
+      discountAmount: 0,
+      error: `Minimum order of $${matched.min_order_amount.toFixed(2)} required for code ${matched.code}.`,
+    };
+  }
+
+  let discountAmount = 0;
+  if (matched.discount_type === 'percentage') {
+    const pct = Math.min(95, Math.max(0, Number(matched.value)));
+    discountAmount = roundMoney((subtotalAfterItemDiscounts * pct) / 100);
+  } else {
+    discountAmount = roundMoney(Math.min(subtotalAfterItemDiscounts, Math.max(0, Number(matched.value))));
+  }
+
+  return {
+    appliedCode: matched.code.toUpperCase(),
+    discountAmount,
+    error: null,
+  };
+}
+
 export function buildServerQuote(
   state: LocalStoreState,
   items: QuoteInputItem[],
   stateCode: string,
   paymentProviders: CheckoutQuote['paymentProviders'],
+  promoCode?: string,
+  promoCodesOverride?: DbPromoCode[],
 ): { quote: CheckoutQuote | null; error?: string } {
   if (!Array.isArray(items) || items.length === 0) {
     return { quote: null, error: 'Your shopping bag is empty.' };
@@ -323,27 +379,35 @@ export function buildServerQuote(
     });
   }
 
+  const availablePromos = promoCodesOverride ?? (Array.isArray(state.promo_codes) ? state.promo_codes : []);
+  const promoResult = evaluatePromoCode(promoCode, availablePromos, subtotal);
+  const finalSubtotal = roundMoney(Math.max(0, subtotal - promoResult.discountAmount));
+  const combinedDiscountTotal = roundMoney(discountTotal + promoResult.discountAmount);
+
   const settings: DbStoreSettings = state.store_settings;
   const shippingAmount =
-    subtotal >= settings.free_shipping_threshold ? 0 : roundMoney(settings.flat_shipping_rate);
+    finalSubtotal >= settings.free_shipping_threshold ? 0 : roundMoney(settings.flat_shipping_rate);
   const taxRate = stateCode
     ? getStateTaxRate(stateCode, settings.state_tax_rates, settings.default_tax_rate)
     : settings.default_tax_rate;
-  const taxAmount = roundMoney(subtotal * taxRate);
-  const totalAmount = roundMoney(subtotal + shippingAmount + taxAmount);
+  const taxAmount = roundMoney(finalSubtotal * taxRate);
+  const totalAmount = roundMoney(finalSubtotal + shippingAmount + taxAmount);
 
   return {
     quote: {
       lines,
       subtotalBeforeDiscounts,
-      discountTotal,
-      subtotal,
+      discountTotal: combinedDiscountTotal,
+      subtotal: finalSubtotal,
       shippingAmount,
       freeShippingThreshold: settings.free_shipping_threshold,
       taxRate,
       taxAmount,
       totalAmount,
       currency: 'USD',
+      appliedPromoCode: promoResult.appliedCode,
+      promoDiscountAmount: promoResult.discountAmount,
+      promoError: promoResult.error,
       paymentProviders,
     },
   };

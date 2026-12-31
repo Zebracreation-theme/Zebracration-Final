@@ -8,6 +8,7 @@ import {
   Compass,
   FlaskConical,
   Globe,
+  Heart,
   Layers,
   LayoutGrid,
   Palette,
@@ -28,6 +29,7 @@ import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { ProductCard } from './components/ProductCard';
 import { CartDrawer } from './components/CartDrawer';
+import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { SearchModal } from './components/SearchModal';
 import { SizeGuideModal } from './components/SizeGuideModal';
 import { CheckoutView } from './components/CheckoutView';
@@ -170,16 +172,47 @@ export function App() {
   const [contactMessage, setContactMessage] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
   const [collectionSubjectFilter, setCollectionSubjectFilter] = useState<string>('all');
+  const [collectionSizeFilter, setCollectionSizeFilter] = useState<string>('all');
+  const [collectionInStockOnly, setCollectionInStockOnly] = useState(false);
+  const [collectionSort, setCollectionSort] = useState<'featured' | 'price-asc' | 'price-desc' | 'title-asc'>('featured');
   const [stockNotice, setStockNotice] = useState<string | null>(null);
   const [supabaseConfigured, setSupabaseConfigured] = useState(false);
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
+  const [freeShippingThreshold, setFreeShippingThreshold] = useState(100);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('zc-favorites-v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('zc-favorites-v1', JSON.stringify(favoriteIds));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [favoriteIds]);
+
+  const toggleFavorite = useCallback((productId: string) => {
+    setFavoriteIds((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [productId, ...prev],
+    );
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     try {
       const data = await storefrontApi.getCatalog();
       setProducts(data.products);
       setCategories(data.categories);
+      if (data.settings?.freeShippingThreshold > 0) {
+        setFreeShippingThreshold(Number(data.settings.freeShippingThreshold));
+      }
     } catch (err) {
       console.error('Failed to load catalog:', err);
     } finally {
@@ -368,19 +401,79 @@ export function App() {
     };
   }, [view, categories]);
 
+  const activeCollectionBaseProducts = useMemo(() => {
+    if (view.name !== 'collection') return [];
+    return view.handle === 'all'
+      ? products
+      : products.filter(
+          (p) => p.category === view.handle || p.collections.includes(view.handle),
+        );
+  }, [view, products]);
+
+  const activeCollectionSizes = useMemo(() => {
+    const order = ['XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL'];
+    const sizes = new Set<string>();
+    for (const p of activeCollectionBaseProducts) {
+      for (const s of p.sizes) sizes.add(s);
+    }
+    return Array.from(sizes).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
+  }, [activeCollectionBaseProducts]);
+
   const activeCollectionProducts = useMemo(() => {
     if (view.name !== 'collection') return [];
-    let list =
-      view.handle === 'all'
-        ? products
-        : products.filter(
-            (p) => p.category === view.handle || p.collections.includes(view.handle),
-          );
+    let list = [...activeCollectionBaseProducts];
     if (collectionSubjectFilter !== 'all') {
       list = list.filter((p) => p.subject === collectionSubjectFilter);
     }
+    if (collectionSizeFilter !== 'all') {
+      list = list.filter((p) =>
+        p.variants.some((v) => v.isActive && v.size === collectionSizeFilter && (!collectionInStockOnly || v.stock > 0)),
+      );
+    }
+    if (collectionInStockOnly) {
+      list = list.filter((p) => p.totalStock > 0);
+    }
+    if (collectionSort === 'price-asc') {
+      list.sort((a, b) => a.price - b.price);
+    } else if (collectionSort === 'price-desc') {
+      list.sort((a, b) => b.price - a.price);
+    } else if (collectionSort === 'title-asc') {
+      list.sort((a, b) => a.title.localeCompare(b.title));
+    }
     return list;
-  }, [view, products, collectionSubjectFilter]);
+  }, [
+    view,
+    activeCollectionBaseProducts,
+    collectionSubjectFilter,
+    collectionSizeFilter,
+    collectionInStockOnly,
+    collectionSort,
+  ]);
+
+  const relatedProducts = useMemo(() => {
+    if (!activeProduct) return [];
+    const others = products.filter((p) => p.id !== activeProduct.id);
+    return others
+      .map((p) => {
+        let score = 0;
+        if (p.subject === activeProduct.subject) score += 3;
+        if (p.categoryId === activeProduct.categoryId) score += 2;
+        if (p.collections.some((c) => c !== 'all' && activeProduct.collections.includes(c))) {
+          score += 1;
+        }
+        return { p, score };
+      })
+      .sort((a, b) => b.score - a.score || b.p.totalStock - a.p.totalStock)
+      .slice(0, 3)
+      .map((entry) => entry.p);
+  }, [activeProduct, products]);
 
   // Keep browser tab <title>, description & canonical URL synchronized for SPA navigation
   useEffect(() => {
@@ -445,8 +538,10 @@ export function App() {
       <Header
         currentView={view}
         cartCount={cartCount}
+        favoritesCount={favoriteIds.length}
         onNavigate={navigate}
         onOpenSearch={() => setSearchOpen(true)}
+        onOpenFavorites={() => setFavoritesOpen(true)}
         onOpenCart={() => setCartOpen(true)}
       />
 
@@ -565,6 +660,8 @@ export function App() {
                     <ProductCard
                       key={product.id}
                       product={product}
+                      isFavorite={favoriteIds.includes(product.id)}
+                      onToggleFavorite={toggleFavorite}
                       onSelect={(handle) => navigate({ name: 'product', handle })}
                       onQuickAdd={quickAddToCart}
                     />
@@ -749,6 +846,8 @@ export function App() {
                     <ProductCard
                       key={product.id}
                       product={product}
+                      isFavorite={favoriteIds.includes(product.id)}
+                      onToggleFavorite={toggleFavorite}
                       onSelect={(handle) => navigate({ name: 'product', handle })}
                       onQuickAdd={quickAddToCart}
                     />
@@ -872,6 +971,75 @@ export function App() {
                     </div>
                   )}
 
+                  <div className="zc-collection-toolbar">
+                    <div className="zc-collection-toolbar__filters">
+                      {activeCollectionSizes.length > 0 && (
+                        <label className="zc-toolbar-field">
+                          <span>Size</span>
+                          <select
+                            className="zc-reviews__select"
+                            value={collectionSizeFilter}
+                            onChange={(e) => setCollectionSizeFilter(e.target.value)}
+                          >
+                            <option value="all">All Sizes</option>
+                            {activeCollectionSizes.map((size) => (
+                              <option key={size} value={size}>
+                                {size}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <label className="zc-toolbar-check">
+                        <input
+                          type="checkbox"
+                          checked={collectionInStockOnly}
+                          onChange={(e) => setCollectionInStockOnly(e.target.checked)}
+                        />
+                        <span>In stock only</span>
+                      </label>
+                      {(collectionSubjectFilter !== 'all' ||
+                        collectionSizeFilter !== 'all' ||
+                        collectionInStockOnly) && (
+                        <button
+                          type="button"
+                          className="zc-reviews__clear-filter"
+                          onClick={() => {
+                            setCollectionSubjectFilter('all');
+                            setCollectionSizeFilter('all');
+                            setCollectionInStockOnly(false);
+                          }}
+                        >
+                          Reset filters
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="zc-collection-toolbar__right">
+                      <span className="zc-tabular" style={{ fontSize: '0.84rem', color: 'var(--zc-muted)' }}>
+                        {activeCollectionProducts.length}{' '}
+                        {activeCollectionProducts.length === 1 ? 'style' : 'styles'}
+                      </span>
+                      <label className="zc-toolbar-field">
+                        <span>Sort</span>
+                        <select
+                          className="zc-reviews__select"
+                          value={collectionSort}
+                          onChange={(e) =>
+                            setCollectionSort(
+                              e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'title-asc',
+                            )
+                          }
+                        >
+                          <option value="featured">Featured</option>
+                          <option value="price-asc">Price: Low to High</option>
+                          <option value="price-desc">Price: High to Low</option>
+                          <option value="title-asc">Name: A to Z</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
                   {activeCollectionProducts.length === 0 ? (
                     <div
                       style={{
@@ -882,16 +1050,20 @@ export function App() {
                       }}
                     >
                       <h2 className="zc-heading" style={{ fontSize: '1.8rem', marginBottom: 12 }}>
-                        More styles coming soon
+                        No matching styles found
                       </h2>
                       <p style={{ color: 'var(--zc-muted)', marginBottom: 24 }}>
-                        This seasonal collection is currently being restocked. Browse all available
-                        teacher dresses and occasionwear.
+                        Try clearing a filter or browse all available teacher dresses and occasionwear.
                       </p>
                       <button
                         type="button"
                         className="zc-btn"
-                        onClick={() => navigate({ name: 'collection', handle: 'all' })}
+                        onClick={() => {
+                          setCollectionSubjectFilter('all');
+                          setCollectionSizeFilter('all');
+                          setCollectionInStockOnly(false);
+                          navigate({ name: 'collection', handle: 'all' });
+                        }}
                       >
                         Explore All Styles
                       </button>
@@ -902,6 +1074,8 @@ export function App() {
                         <ProductCard
                           key={product.id}
                           product={product}
+                          isFavorite={favoriteIds.includes(product.id)}
+                          onToggleFavorite={toggleFavorite}
                           onSelect={(handle) => navigate({ name: 'product', handle })}
                           onQuickAdd={quickAddToCart}
                         />
@@ -1121,18 +1295,38 @@ export function App() {
 
                     {stockNotice && <div className="zc-alert zc-alert--error">{stockNotice}</div>}
 
-                    <button
-                      type="button"
-                      className="zc-btn zc-btn--full"
-                      disabled={!selectedVariant || selectedVariant.stock <= 0}
-                      onClick={() => {
-                        if (selectedVariant) addVariantToCart(activeProduct, selectedVariant);
-                      }}
-                    >
-                      {!selectedVariant || selectedVariant.stock <= 0
-                        ? 'Out of Stock'
-                        : `Add to Bag — ${formatUsd(activeProduct.price)}`}
-                    </button>
+                    <div className="zc-pdp-cta-row">
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--full"
+                        disabled={!selectedVariant || selectedVariant.stock <= 0}
+                        onClick={() => {
+                          if (selectedVariant) addVariantToCart(activeProduct, selectedVariant);
+                        }}
+                      >
+                        {!selectedVariant || selectedVariant.stock <= 0
+                          ? 'Out of Stock'
+                          : `Add to Bag — ${formatUsd(activeProduct.price)}`}
+                      </button>
+                      <button
+                        type="button"
+                        className={`zc-pdp-fav-btn ${favoriteIds.includes(activeProduct.id) ? 'zc-pdp-fav-btn--active' : ''}`}
+                        aria-label={
+                          favoriteIds.includes(activeProduct.id)
+                            ? `Remove ${activeProduct.title} from favorites`
+                            : `Save ${activeProduct.title} to favorites`
+                        }
+                        aria-pressed={favoriteIds.includes(activeProduct.id)}
+                        onClick={() => toggleFavorite(activeProduct.id)}
+                      >
+                        <Heart
+                          size={19}
+                          strokeWidth={1.8}
+                          fill={favoriteIds.includes(activeProduct.id) ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
 
                     <div
                       style={{
@@ -1176,6 +1370,42 @@ export function App() {
                   productTitle={activeProduct.title}
                   onSummaryChange={setReviewSummary}
                 />
+              )}
+
+              {activeProduct && relatedProducts.length > 0 && (
+                <section className="zc-related" aria-labelledby="related-styles-heading">
+                  <div className="zc-section-head">
+                    <div>
+                      <p className="zc-eyebrow">Complete the Rotation</p>
+                      <h2
+                        id="related-styles-heading"
+                        className="zc-heading"
+                        style={{ fontSize: 'clamp(1.75rem, 2.8vw, 2.3rem)', marginTop: 6 }}
+                      >
+                        You Might Also Love
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--outline zc-btn--sm"
+                      onClick={() => navigate({ name: 'collection', handle: 'all' })}
+                    >
+                      View All Styles
+                    </button>
+                  </div>
+                  <div className="zc-product-grid zc-product-grid--3">
+                    {relatedProducts.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        isFavorite={favoriteIds.includes(product.id)}
+                        onToggleFavorite={toggleFavorite}
+                        onSelect={(handle) => navigate({ name: 'product', handle })}
+                        onQuickAdd={quickAddToCart}
+                      />
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           </section>
@@ -1407,10 +1637,21 @@ export function App() {
         open={cartOpen}
         items={cart}
         products={products}
+        freeShippingThreshold={freeShippingThreshold}
         onClose={() => setCartOpen(false)}
         onUpdateQty={updateCartQty}
         onRemove={removeFromCart}
         onCheckout={() => navigate({ name: 'checkout' })}
+      />
+
+      <FavoritesDrawer
+        open={favoritesOpen}
+        favoriteIds={favoriteIds}
+        products={products}
+        onClose={() => setFavoritesOpen(false)}
+        onRemove={toggleFavorite}
+        onSelectProduct={(handle) => navigate({ name: 'product', handle })}
+        onExploreAll={() => navigate({ name: 'collection', handle: 'all' })}
       />
 
       <SearchModal

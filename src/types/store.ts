@@ -141,6 +141,9 @@ export interface CheckoutQuote {
   taxAmount: number;
   totalAmount: number;
   currency: 'USD';
+  appliedPromoCode?: string | null;
+  promoDiscountAmount?: number;
+  promoError?: string | null;
   paymentProviders: {
     paypal: { configured: boolean; mode: 'sandbox' | 'live'; clientId: string | null };
     stripe: { configured: boolean; publishableKey: string | null };
@@ -345,6 +348,36 @@ export interface ProductReviewSummary {
     runsLarge: number;
     total: number;
   };
+}
+
+export interface PromoCode {
+  id: string;
+  code: string;
+  description: string;
+  discountType: DiscountType;
+  value: number;
+  minOrderAmount: number;
+  maxUses: number | null;
+  usesCount: number;
+  startsAt: string | null;
+  expiresAt: string | null;
+  isEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminReviewRecord extends ProductReview {
+  productTitle: string;
+  productHandle: string;
+}
+
+export interface ContactMessageRecord {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  createdAt: string;
 }
 
 export type AppView =

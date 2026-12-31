@@ -8,25 +8,32 @@ import {
   Eye,
   EyeOff,
   LogOut,
+  MessageSquare,
   Package,
   Percent,
   Plus,
   RefreshCw,
   Settings,
   ShoppingBag,
+  Star,
   Tag,
   Trash2,
 } from 'lucide-react';
 import { adminApi, getAdminToken, setAdminToken } from '../lib/api';
 import { formatUsd } from '../lib/usStates';
+import { AdminPromoCodesPanel } from './AdminPromoCodesPanel';
+import { AdminMessagesPanel, AdminReviewsPanel } from './AdminModerationPanels';
 import type {
   AdminOverview,
+  AdminReviewRecord,
   CategoryRecord,
+  ContactMessageRecord,
   DiscountRule,
   OrderRecord,
   OrderStatus,
   Product,
   ProductStatus,
+  PromoCode,
   StoreSettings,
 } from '../types/store';
 
@@ -35,7 +42,16 @@ interface AdminDashboardProps {
   onCatalogChanged: () => void;
 }
 
-type AdminTab = 'overview' | 'products' | 'categories' | 'inventory' | 'discounts' | 'orders' | 'settings';
+type AdminTab =
+  | 'overview'
+  | 'products'
+  | 'categories'
+  | 'inventory'
+  | 'discounts'
+  | 'orders'
+  | 'reviews'
+  | 'messages'
+  | 'settings';
 
 interface VariantDraft {
   id?: string;
@@ -77,6 +93,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [discounts, setDiscounts] = useState<DiscountRule[]>([]);
+  const [promos, setPromos] = useState<PromoCode[]>([]);
+  const [reviews, setReviews] = useState<AdminReviewRecord[]>([]);
+  const [messages, setMessages] = useState<ContactMessageRecord[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
 
@@ -163,11 +182,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const loadAll = async () => {
     setBusy(true);
     try {
-      const [ov, pr, ca, di, or, st] = await Promise.all([
+      const [ov, pr, ca, di, pm, rv, ms, or, st] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getProducts(),
         adminApi.getCategories(),
         adminApi.getDiscounts(),
+        adminApi.getPromos(),
+        adminApi.getReviews(),
+        adminApi.getMessages(),
         adminApi.getOrders(),
         adminApi.getSettings(),
       ]);
@@ -175,6 +197,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setProducts(pr.products);
       setCategories(ca.categories);
       setDiscounts(di.discounts);
+      setPromos(pm.promos);
+      setReviews(rv.reviews);
+      setMessages(ms.messages);
       setOrders(or.orders);
       setSettings(st.settings);
 
@@ -701,8 +726,10 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               ['products', `Products (${products.length})`, Tag],
               ['categories', `Categories (${categories.length})`, Package],
               ['inventory', 'Inventory', AlertTriangle],
-              ['discounts', `Discounts (${discounts.length})`, Percent],
+              ['discounts', `Discounts (${discounts.length + promos.length})`, Percent],
               ['orders', `Orders (${orders.length})`, ShoppingBag],
+              ['reviews', `Reviews (${reviews.length})`, Star],
+              ['messages', `Messages (${messages.length})`, MessageSquare],
               ['settings', 'Settings', Settings],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -1398,7 +1425,20 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 </table>
               </div>
             </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <AdminPromoCodesPanel promos={promos} onReload={loadAll} onFlash={flash} />
+            </div>
           </div>
+        )}
+
+        {/* REVIEWS MODERATION */}
+        {tab === 'reviews' && (
+          <AdminReviewsPanel reviews={reviews} onReload={loadAll} onFlash={flash} />
+        )}
+
+        {/* CONTACT MESSAGES INBOX */}
+        {tab === 'messages' && (
+          <AdminMessagesPanel messages={messages} onReload={loadAll} onFlash={flash} />
         )}
 
         {/* ORDERS */}

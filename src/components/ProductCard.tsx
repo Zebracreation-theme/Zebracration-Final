@@ -1,3 +1,4 @@
+import { Heart } from 'lucide-react';
 import { formatUsd } from '../lib/usStates';
 import type { Product } from '../types/store';
 
@@ -5,9 +6,17 @@ interface ProductCardProps {
   product: Product;
   onSelect: (handle: string) => void;
   onQuickAdd: (product: Product) => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: (productId: string) => void;
 }
 
-export function ProductCard({ product, onSelect, onQuickAdd }: ProductCardProps) {
+export function ProductCard({
+  product,
+  onSelect,
+  onQuickAdd,
+  isFavorite = false,
+  onToggleFavorite,
+}: ProductCardProps) {
   const isOutOfStock = product.totalStock <= 0;
   const preferredVariant =
     product.variants.find((v) => v.isActive && v.size === 'M' && v.stock > 0) ??
@@ -26,6 +35,20 @@ export function ProductCard({ product, onSelect, onQuickAdd }: ProductCardProps)
           <span className="zc-product-card__badge">Sold Out</span>
         ) : (
           product.badge && <span className="zc-product-card__badge">{product.badge}</span>
+        )}
+        {onToggleFavorite && (
+          <button
+            type="button"
+            className={`zc-product-card__fav ${isFavorite ? 'zc-product-card__fav--active' : ''}`}
+            aria-label={isFavorite ? `Remove ${product.title} from favorites` : `Save ${product.title} to favorites`}
+            aria-pressed={isFavorite}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(product.id);
+            }}
+          >
+            <Heart size={16} strokeWidth={1.8} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>
         )}
         <button
           type="button"
@@ -51,7 +74,7 @@ export function ProductCard({ product, onSelect, onQuickAdd }: ProductCardProps)
         >
           {product.title}
         </button>
-        <div className="zc-product-card__price">
+        <div className="zc-product-card__price zc-tabular">
           <span>{formatUsd(product.price)}</span>
           {product.compareAtPrice && product.compareAtPrice > product.price && (
             <span className="zc-product-card__compare">{formatUsd(product.compareAtPrice)}</span>

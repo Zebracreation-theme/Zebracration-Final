@@ -204,6 +204,22 @@ export interface DbProductReview {
   created_at: string;
 }
 
+export interface DbPromoCode {
+  id: string;
+  code: string;
+  description: string;
+  discount_type: 'percentage' | 'fixed';
+  value: number;
+  min_order_amount: number;
+  max_uses: number | null;
+  uses_count: number;
+  starts_at: string | null;
+  expires_at: string | null;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface LocalStoreState {
   admins: DbAdmin[];
   categories: DbCategory[];
@@ -220,4 +236,5 @@ export interface LocalStoreState {
   newsletter_subscribers: DbNewsletterSubscriber[];
   contact_messages: DbContactMessage[];
   product_reviews: DbProductReview[];
+  promo_codes: DbPromoCode[];
 }

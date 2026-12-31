@@ -6,6 +6,7 @@ interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   products: Product[];
+  freeShippingThreshold?: number;
   onClose: () => void;
   onUpdateQty: (variantId: string, delta: number) => void;
   onRemove: (variantId: string) => void;
@@ -16,6 +17,7 @@ export function CartDrawer({
   open,
   items,
   products,
+  freeShippingThreshold = 100,
   onClose,
   onUpdateQty,
   onRemove,
@@ -57,6 +59,9 @@ export function CartDrawer({
     (sum, item) => sum + Math.max(0, item.unitRegular - item.unitCurrent) * item.quantity,
     0,
   );
+  const safeThreshold = Math.max(1, freeShippingThreshold);
+  const remainingForFreeShip = Math.max(0, safeThreshold - subtotal);
+  const shippingProgress = Math.min(100, Math.round((subtotal / safeThreshold) * 100));
 
   return (
     <div className="zc-backdrop" onClick={onClose}>
@@ -79,6 +84,27 @@ export function CartDrawer({
             <X size={20} />
           </button>
         </div>
+
+        {enriched.length > 0 && freeShippingThreshold > 0 && (
+          <div className="zc-shipping-bar" role="status" aria-live="polite">
+            <p className="zc-shipping-bar__text">
+              {remainingForFreeShip > 0 ? (
+                <>
+                  Add <strong className="zc-tabular">{formatUsd(remainingForFreeShip)}</strong> more
+                  to unlock <strong>free US shipping</strong>
+                </>
+              ) : (
+                <>You&apos;ve unlocked <strong>free US shipping</strong>!</>
+              )}
+            </p>
+            <div className="zc-shipping-bar__track" aria-hidden="true">
+              <div
+                className="zc-shipping-bar__fill"
+                style={{ width: `${shippingProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="zc-drawer__body">
           {enriched.length === 0 ? (

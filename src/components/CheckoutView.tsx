@@ -30,6 +30,8 @@ export function CheckoutView({
 
   const [quote, setQuote] = useState<CheckoutQuote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(true);
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoQuery, setAppliedPromoQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingInfo, setPendingInfo] = useState<{
@@ -50,6 +52,7 @@ export function CheckoutView({
       .getCheckoutQuote(
         cart.map((c) => ({ variantId: c.variantId, quantity: c.quantity })),
         stateCode,
+        appliedPromoQuery || undefined,
       )
       .then((res) => {
         if (!active) return;
@@ -65,7 +68,7 @@ export function CheckoutView({
     return () => {
       active = false;
     };
-  }, [cart, stateCode]);
+  }, [cart, stateCode, appliedPromoQuery]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -93,6 +96,7 @@ export function CheckoutView({
         },
         paymentMethod,
         notes: notes.trim(),
+        promoCode: quote?.appliedPromoCode || undefined,
       });
 
       if (result.redirectUrl) {
@@ -454,6 +458,60 @@ export function CheckoutView({
                   ))}
                 </div>
 
+                <div className="zc-promo-box">
+                  <label className="zc-label" htmlFor="chk-promo" style={{ marginBottom: 6, display: 'block' }}>
+                    Promo or Teacher Code
+                  </label>
+                  <div className="zc-promo-box__row">
+                    <input
+                      id="chk-promo"
+                      type="text"
+                      className="zc-input zc-input--sm"
+                      placeholder="Enter code"
+                      maxLength={32}
+                      value={promoInput}
+                      onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          setAppliedPromoQuery(promoInput.trim().toUpperCase());
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--outline zc-btn--sm"
+                      disabled={quoteLoading || !promoInput.trim()}
+                      onClick={() => setAppliedPromoQuery(promoInput.trim().toUpperCase())}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  {quote.appliedPromoCode && (
+                    <div className="zc-promo-box__status zc-promo-box__status--ok">
+                      <span>
+                        Code <strong>{quote.appliedPromoCode}</strong> applied (−
+                        {formatUsd(quote.promoDiscountAmount ?? 0)})
+                      </span>
+                      <button
+                        type="button"
+                        className="zc-promo-box__remove"
+                        onClick={() => {
+                          setPromoInput('');
+                          setAppliedPromoQuery('');
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                  {appliedPromoQuery && quote.promoError && (
+                    <div className="zc-promo-box__status zc-promo-box__status--err" role="alert">
+                      {quote.promoError}
+                    </div>
+                  )}
+                </div>
+
                 <div className="zc-summary-totals">
                   <div className="zc-summary-row">
                     <span>Items Subtotal</span>
@@ -461,7 +519,10 @@ export function CheckoutView({
                   </div>
                   {quote.discountTotal > 0 && (
                     <div className="zc-summary-row" style={{ color: 'var(--zc-primary)', fontWeight: 600 }}>
-                      <span>Discounts &amp; Savings</span>
+                      <span>
+                        Discounts &amp; Savings
+                        {quote.appliedPromoCode ? ` (incl. ${quote.appliedPromoCode})` : ''}
+                      </span>
                       <span>−{formatUsd(quote.discountTotal)}</span>
                     </div>
                   )}

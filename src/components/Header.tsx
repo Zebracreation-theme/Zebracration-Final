@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { Menu, Search, ShoppingBag, User, X } from 'lucide-react';
+import { Heart, Menu, Search, ShoppingBag, User, X } from 'lucide-react';
 import type { AppView } from '../types/store';
 
 interface HeaderProps {
   currentView: AppView;
   cartCount: number;
+  favoritesCount?: number;
   onNavigate: (view: AppView) => void;
   onOpenSearch: () => void;
+  onOpenFavorites?: () => void;
   onOpenCart: () => void;
 }
 
@@ -48,8 +50,10 @@ function readPromoDismissed(): boolean {
 export function Header({
   currentView,
   cartCount,
+  favoritesCount = 0,
   onNavigate,
   onOpenSearch,
+  onOpenFavorites,
   onOpenCart,
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -161,6 +165,17 @@ export function Header({
             >
               <Search size={19} strokeWidth={1.75} />
             </button>
+            {onOpenFavorites && (
+              <button
+                type="button"
+                className="zc-icon-btn"
+                aria-label={`Saved favorites (${favoritesCount})`}
+                onClick={onOpenFavorites}
+              >
+                <Heart size={19} strokeWidth={1.75} />
+                {favoritesCount > 0 && <span className="zc-cart-badge">{favoritesCount}</span>}
+              </button>
+            )}
             <button
               type="button"
               className="zc-icon-btn"

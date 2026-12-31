@@ -17,6 +17,7 @@ import type {
   DbProductImage,
   DbProductReview,
   DbProductVariant,
+  DbPromoCode,
   DbStoreSettings,
   LocalStoreState,
 } from './types.ts';
@@ -161,6 +162,7 @@ async function ensureLocalState(): Promise<LocalStoreState> {
         ...(parsed.store_settings ?? {}),
       },
       product_reviews: Array.isArray(parsed.product_reviews) ? parsed.product_reviews : [],
+      promo_codes: Array.isArray(parsed.promo_codes) ? parsed.promo_codes : [],
     };
     return stateCache;
   } catch {
@@ -272,6 +274,7 @@ export async function readStore(): Promise<LocalStoreState> {
       newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
       contact_messages: (contactRes.data ?? []) as DbContactMessage[],
       product_reviews: [],
+      promo_codes: [],
     };
   }
   return ensureLocalState();
@@ -1030,6 +1033,156 @@ export async function createProductReview(
     }
     state.product_reviews.unshift(record);
     return record;
+  });
+}
+
+export async function getAllProductReviews(): Promise<DbProductReview[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('product_reviews')
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      return [];
+    }
+    assertNoDbError('product_reviews (admin list)', error);
+    return ((data ?? []) as DbProductReview[]).map((r) => ({
+      ...r,
+      rating: Number(r.rating),
+      verified_purchase: Boolean(r.verified_purchase),
+    }));
+  }
+  const state = await ensureLocalState();
+  const list = Array.isArray(state.product_reviews) ? state.product_reviews : [];
+  return [...list].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
+}
+
+export async function deleteProductReviewById(id: string): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { error } = await sb.from('product_reviews').delete().eq('id', id);
+    assertNoDbError('product_reviews (delete)', error);
+    return true;
+  }
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.product_reviews)) return false;
+    const before = state.product_reviews.length;
+    state.product_reviews = state.product_reviews.filter((r) => r.id !== id);
+    return state.product_reviews.length < before;
+  });
+}
+
+export async function deleteContactMessageById(id: string): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { error } = await sb.from('contact_messages').delete().eq('id', id);
+    assertNoDbError('contact_messages (delete)', error);
+    return true;
+  }
+  return withStoreLock((state) => {
+    const before = state.contact_messages.length;
+    state.contact_messages = state.contact_messages.filter((m) => m.id !== id);
+    return state.contact_messages.length < before;
+  });
+}
+
+function normalizePromoCode(row: DbPromoCode): DbPromoCode {
+  return {
+    ...row,
+    value: Number(row.value),
+    min_order_amount: Number(row.min_order_amount ?? 0),
+    max_uses: row.max_uses !== null && row.max_uses !== undefined ? Number(row.max_uses) : null,
+    uses_count: Number(row.uses_count ?? 0),
+  };
+}
+
+export async function getPromoCodes(): Promise<DbPromoCode[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('promo_codes')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      return [];
+    }
+    assertNoDbError('promo_codes (list)', error);
+    return ((data ?? []) as DbPromoCode[]).map(normalizePromoCode);
+  }
+  const state = await ensureLocalState();
+  const list = Array.isArray(state.promo_codes) ? state.promo_codes : [];
+  return [...list].map(normalizePromoCode).sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
+}
+
+export async function upsertPromoCode(promo: DbPromoCode): Promise<DbPromoCode> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('promo_codes')
+      .upsert(promo, { onConflict: 'id' })
+      .select('*')
+      .single();
+    assertNoDbError('promo_codes (upsert)', error);
+    return normalizePromoCode(data as DbPromoCode);
+  }
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.promo_codes)) state.promo_codes = [];
+    const idx = state.promo_codes.findIndex((p) => p.id === promo.id);
+    if (idx >= 0) {
+      state.promo_codes[idx] = promo;
+    } else {
+      state.promo_codes.unshift(promo);
+    }
+    return normalizePromoCode(promo);
+  });
+}
+
+export async function deletePromoCodeById(id: string): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { error } = await sb.from('promo_codes').delete().eq('id', id);
+    assertNoDbError('promo_codes (delete)', error);
+    return true;
+  }
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.promo_codes)) return false;
+    const before = state.promo_codes.length;
+    state.promo_codes = state.promo_codes.filter((p) => p.id !== id);
+    return state.promo_codes.length < before;
+  });
+}
+
+export async function incrementPromoCodeUse(code: string): Promise<void> {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('promo_codes')
+      .select('id, uses_count')
+      .ilike('code', normalized)
+      .maybeSingle();
+    if (error || !data) return;
+    const row = data as { id: string; uses_count: number };
+    await sb
+      .from('promo_codes')
+      .update({ uses_count: Number(row.uses_count ?? 0) + 1, updated_at: new Date().toISOString() })
+      .eq('id', row.id);
+    return;
+  }
+  await withStoreLock((state) => {
+    if (!Array.isArray(state.promo_codes)) return;
+    const matched = state.promo_codes.find((p) => p.code.toUpperCase() === normalized);
+    if (matched) {
+      matched.uses_count = Number(matched.uses_count ?? 0) + 1;
+      matched.updated_at = new Date().toISOString();
+    }
   });
 }
 
