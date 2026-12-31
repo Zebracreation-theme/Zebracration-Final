@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Menu, Search, ShoppingBag, X } from 'lucide-react';
+import { Menu, Search, ShoppingBag, User, X } from 'lucide-react';
 import type { AppView } from '../types/store';
 
 interface HeaderProps {
@@ -109,6 +109,14 @@ export function Header({
             <button
               type="button"
               className="zc-icon-btn"
+              aria-label="Account and order tracking"
+              onClick={() => onNavigate({ name: 'account' })}
+            >
+              <User size={19} strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              className="zc-icon-btn"
               aria-label={`Shopping bag with ${cartCount} items`}
               onClick={onOpenCart}
             >
@@ -166,6 +174,26 @@ export function Header({
                   {item.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate({ name: 'account' });
+                  setMobileMenuOpen(false);
+                }}
+                style={{
+                  background: currentView.name === 'account' ? 'var(--zc-lilac)' : 'transparent',
+                  border: 0,
+                  borderRadius: 12,
+                  padding: '14px 16px',
+                  textAlign: 'left',
+                  fontSize: '0.96rem',
+                  fontWeight: 600,
+                  color: currentView.name === 'account' ? 'var(--zc-primary)' : 'var(--zc-ink)',
+                  cursor: 'pointer',
+                }}
+              >
+                Account &amp; Track Order
+              </button>
             </div>
           </div>
         </div>

@@ -170,6 +170,15 @@ export function Footer({ onNavigate }: FooterProps) {
                 <button
                   type="button"
                   className="zc-footer__link"
+                  onClick={() => onNavigate({ name: 'account' })}
+                >
+                  Track Order / Account
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className="zc-footer__link"
                   onClick={() => onNavigate({ name: 'contact' })}
                 >
                   Contact Us

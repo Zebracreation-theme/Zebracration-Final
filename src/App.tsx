@@ -21,7 +21,7 @@ import {
   SUBJECT_CATEGORIES,
   ZEBRA_EDIT_CATEGORIES,
 } from './data/catalog';
-import { storefrontApi } from './lib/api';
+import { adminApi, storefrontApi } from './lib/api';
 import { formatUsd } from './lib/usStates';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -31,8 +31,16 @@ import { SearchModal } from './components/SearchModal';
 import { SizeGuideModal } from './components/SizeGuideModal';
 import { CheckoutView } from './components/CheckoutView';
 import { AdminDashboard } from './components/AdminDashboard';
+import { CustomerAccountView } from './components/CustomerAccountView';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
-import type { AppView, CartItem, CategoryRecord, CollectionMeta, Product } from './types/store';
+import type {
+  AppView,
+  CartItem,
+  CategoryRecord,
+  CollectionMeta,
+  CustomerUser,
+  Product,
+} from './types/store';
 
 function CategoryIcon({ name }: { name: string }) {
   switch (name) {
@@ -64,6 +72,7 @@ function parseRouteFromLocation(): AppView {
   const params = new URLSearchParams(window.location.search);
 
   if (path === '/admin' || path.startsWith('/admin/')) return { name: 'admin' };
+  if (path === '/account' || path.startsWith('/account/')) return { name: 'account' };
   if (path === '/checkout') return { name: 'checkout' };
   if (path === '/order-confirmation') {
     return { name: 'order-confirmation', orderNumber: params.get('order') || '' };
@@ -95,6 +104,8 @@ function pathForView(view: AppView): string {
       return '/checkout';
     case 'order-confirmation':
       return `/order-confirmation?order=${encodeURIComponent(view.orderNumber)}`;
+    case 'account':
+      return '/account';
     case 'admin':
       return '/admin';
     case 'contact':
@@ -156,6 +167,9 @@ export function App() {
   const [contactError, setContactError] = useState<string | null>(null);
   const [collectionSubjectFilter, setCollectionSubjectFilter] = useState<string>('all');
   const [stockNotice, setStockNotice] = useState<string | null>(null);
+  const [supabaseConfigured, setSupabaseConfigured] = useState(false);
+  const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
+  const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -177,6 +191,12 @@ export function App() {
         if (!geo.allowed) {
           setGeoBlocked({ blocked: true, country: geo.country });
         }
+      })
+      .catch(() => undefined);
+    adminApi
+      .getAuthStatus()
+      .then((status) => {
+        setSupabaseConfigured(Boolean(status.supabaseConfigured));
       })
       .catch(() => undefined);
   }, [loadCatalog]);
@@ -371,6 +391,12 @@ export function App() {
         activeCollection.seoTitle || `${activeCollection.title} | Zebra Creation USA`,
         activeCollection.metaDescription || activeCollection.description,
         `/collections/${encodeURIComponent(activeCollection.handle)}`,
+      );
+    } else if (view.name === 'account') {
+      syncHeadSeo(
+        'Orders & Account | Zebra Creation USA',
+        'View your order history and track real-time US fulfillment status.',
+        '/account',
       );
     } else if (view.name === 'home') {
       syncHeadSeo(
@@ -1139,16 +1165,46 @@ export function App() {
                 Reference number: <strong>{view.orderNumber || 'Confirmed'}</strong>. Your order
                 has been recorded in our system and is awaiting payment verification/fulfillment.
               </p>
-              <button
-                type="button"
-                className="zc-btn"
-                style={{ marginTop: 26 }}
-                onClick={() => navigate({ name: 'home' })}
+              <div
+                style={{
+                  marginTop: 26,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                  gap: 12,
+                }}
               >
-                Continue Shopping
-              </button>
+                <button
+                  type="button"
+                  className="zc-btn"
+                  onClick={() => {
+                    setTrackPrefillOrderNumber(view.orderNumber || '');
+                    navigate({ name: 'account' });
+                  }}
+                >
+                  Track Order Status
+                </button>
+                <button
+                  type="button"
+                  className="zc-btn zc-btn--secondary"
+                  onClick={() => navigate({ name: 'home' })}
+                >
+                  Continue Shopping
+                </button>
+              </div>
             </div>
           </section>
+        )}
+
+        {view.name === 'account' && (
+          <CustomerAccountView
+            supabaseConfigured={supabaseConfigured}
+            customerUser={customerUser}
+            onCustomerAuthChange={setCustomerUser}
+            onNavigateContact={() => navigate({ name: 'contact' })}
+            onNavigateShop={() => navigate({ name: 'collection', handle: 'all' })}
+            prefillOrderNumber={trackPrefillOrderNumber}
+          />
         )}
 
         {view.name === 'admin' && (

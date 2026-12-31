@@ -56,6 +56,20 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return supabaseClient;
 }
 
+/**
+ * Creates a fresh ephemeral Supabase client strictly for user-scoped auth calls
+ * (signUp / signInWithPassword) so the singleton service_role client's in-memory
+ * session is never overwritten by an end-user JWT.
+ */
+export function createSupabaseAuthClient(): SupabaseClient | null {
+  const url = process.env.SUPABASE_URL?.trim();
+  const key = process.env.SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !key) return null;
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
 export function getStorageMode(): 'supabase' | 'local' {
   return isSupabaseConfigured() ? 'supabase' : 'local';
 }
@@ -849,3 +863,41 @@ export async function getOrdersForCustomer(userId: string): Promise<Array<DbOrde
       items: state.order_items.filter((i) => i.order_id === o.id).map(normalizeOrderItem),
     }));
 }
+
+export async function findOrderWithItemsByNumber(
+  orderNumber: string,
+): Promise<{ order: DbOrder; items: DbOrderItem[]; supportEmail: string } | null> {
+  const normalized = orderNumber.trim().toUpperCase();
+  if (!normalized) return null;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const [orderRes, settingsRes] = await Promise.all([
+      sb.from('orders').select('*').ilike('order_number', normalized).maybeSingle(),
+      sb.from('store_settings').select('support_email').eq('id', 'default').maybeSingle(),
+    ]);
+    assertNoDbError('orders (lookup by number)', orderRes.error);
+    assertNoDbError('store_settings (support email)', settingsRes.error);
+    if (!orderRes.data) return null;
+    const order = normalizeOrder(orderRes.data as DbOrder);
+
+    const itemsRes = await sb.from('order_items').select('*').eq('order_id', order.id);
+    assertNoDbError('order_items (lookup by order)', itemsRes.error);
+    const items = ((itemsRes.data ?? []) as DbOrderItem[]).map(normalizeOrderItem);
+    const supportEmail =
+      (settingsRes.data as { support_email?: string } | null)?.support_email ||
+      DEFAULT_STORE_SETTINGS.support_email;
+    return { order, items, supportEmail };
+  }
+
+  const state = await ensureLocalState();
+  const order = state.orders.find((o) => o.order_number.toUpperCase() === normalized);
+  if (!order) return null;
+  const items = state.order_items.filter((i) => i.order_id === order.id).map(normalizeOrderItem);
+  return {
+    order: normalizeOrder(order),
+    items,
+    supportEmail: state.store_settings.support_email || DEFAULT_STORE_SETTINGS.support_email,
+  };
+}
+

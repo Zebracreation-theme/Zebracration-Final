@@ -105,7 +105,12 @@ export function injectSeoIntoHtml(
   const productMatch = pathname.match(/^\/products\/([^/]+)\/?$/);
   const collectionMatch = pathname.match(/^\/collections\/([^/]+)\/?$/);
 
-  if (pathname.startsWith('/admin') || pathname.startsWith('/checkout') || pathname.startsWith('/order-confirmation')) {
+  if (
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/account') ||
+    pathname.startsWith('/checkout') ||
+    pathname.startsWith('/order-confirmation')
+  ) {
     robots = 'noindex, nofollow';
     title = 'Zebra Creation — Secure Storefront';
   } else if (productMatch) {

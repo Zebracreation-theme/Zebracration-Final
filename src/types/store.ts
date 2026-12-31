@@ -246,12 +246,81 @@ export interface CollectionMeta {
   metaDescription?: string;
 }
 
+export type TrackingStepState = 'complete' | 'current' | 'upcoming' | 'halted';
+
+export interface OrderTrackingStep {
+  key: 'placed' | 'paid' | 'processing' | 'shipped' | 'delivered' | 'cancelled' | 'refunded';
+  label: string;
+  description: string;
+  state: TrackingStepState;
+  timestamp: string | null;
+}
+
+export interface OrderTrackingCarrier {
+  name: string;
+  trackingUrl: string | null;
+}
+
+export interface OrderTrackingDetails {
+  orderNumber: string;
+  paymentStatus: PaymentStatus;
+  orderStatus: OrderStatus;
+  paymentMethod: PaymentMethod;
+  subtotal: number;
+  discountTotal: number;
+  shippingAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+  currency: 'USD';
+  trackingNumber: string | null;
+  carrier: OrderTrackingCarrier | null;
+  estimatedWindow: string;
+  destination: {
+    city: string;
+    state: string;
+    country: 'US';
+    name?: string;
+    address?: string;
+    zip?: string;
+  };
+  items: OrderItem[];
+  timeline: OrderTrackingStep[];
+  createdAt: string;
+  updatedAt: string;
+  supportEmail: string;
+  refreshedAt: string;
+}
+
+export interface CustomerUser {
+  id: string;
+  email: string;
+}
+
+export interface CustomerOrderSummary {
+  id: string;
+  orderNumber: string;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  paymentMethod: PaymentMethod;
+  totalAmount: number;
+  currency: 'USD';
+  itemCount: number;
+  trackingNumber: string | null;
+  destinationCity: string;
+  destinationState: string;
+  createdAt: string;
+  updatedAt: string;
+  previewImage: string | null;
+  previewTitle: string;
+}
+
 export type AppView =
   | { name: 'home' }
   | { name: 'collection'; handle: string }
   | { name: 'product'; handle: string }
   | { name: 'checkout' }
   | { name: 'order-confirmation'; orderNumber: string; email?: string }
+  | { name: 'account' }
   | { name: 'admin' }
   | { name: 'contact' }
   | { name: 'policy'; handle: 'shipping-policy' | 'refund-policy' | 'privacy-policy' };
