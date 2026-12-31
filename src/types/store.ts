@@ -31,6 +31,7 @@ export interface ProductVariant {
   salePrice: number | null;
   isActive: boolean;
   stock: number;
+  reserved: number;
   lowStockThreshold: number;
 }
 
