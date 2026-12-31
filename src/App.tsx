@@ -33,6 +33,23 @@ import { CheckoutView } from './components/CheckoutView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CustomerAccountView } from './components/CustomerAccountView';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
+
+const paypalCaptureRequests = new Map<
+  string,
+  ReturnType<typeof storefrontApi.capturePayPalOrder>
+>();
+
+function capturePayPalOrderOnce(orderId: string, paypalOrderId: string) {
+  const key = `${orderId}:${paypalOrderId}`;
+  const existing = paypalCaptureRequests.get(key);
+  if (existing) return existing;
+  const request = storefrontApi.capturePayPalOrder(orderId, paypalOrderId);
+  paypalCaptureRequests.set(key, request);
+  void request.catch(() => {
+    if (paypalCaptureRequests.get(key) === request) paypalCaptureRequests.delete(key);
+  });
+  return request;
+}
 import type {
   AppView,
   CartItem,
@@ -170,6 +187,12 @@ export function App() {
   const [supabaseConfigured, setSupabaseConfigured] = useState(false);
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
+  const [paypalCaptureState, setPaypalCaptureState] = useState<{
+    status: 'idle' | 'capturing' | 'success' | 'error';
+    message: string;
+  }>({ status: 'idle', message: '' });
+  const [paypalCaptureRetry, setPaypalCaptureRetry] = useState(0);
+  const [paypalCaptureKey, setPaypalCaptureKey] = useState<string | null>(null);
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -200,6 +223,73 @@ export function App() {
       })
       .catch(() => undefined);
   }, [loadCatalog]);
+
+  useEffect(() => {
+    if (view.name !== 'order-confirmation') {
+      setPaypalCaptureState({ status: 'idle', message: '' });
+      setPaypalCaptureKey(null);
+      return;
+    }
+    const paypalOrderId = new URLSearchParams(window.location.search).get('token');
+    if (!paypalOrderId) {
+      setPaypalCaptureState({ status: 'idle', message: '' });
+      setPaypalCaptureKey(null);
+      return;
+    }
+
+    let pending: { orderId?: unknown; orderNumber?: unknown } | null = null;
+    try {
+      const saved = sessionStorage.getItem('zc-pending-paypal-order');
+      pending = saved ? JSON.parse(saved) as { orderId?: unknown; orderNumber?: unknown } : null;
+    } catch {
+      pending = null;
+    }
+    if (
+      !pending ||
+      typeof pending.orderId !== 'string' ||
+      typeof pending.orderNumber !== 'string' ||
+      pending.orderNumber !== view.orderNumber
+    ) {
+      setPaypalCaptureState({
+        status: 'error',
+        message: 'We could not match this PayPal return to the order in this browser session. Do not submit another payment; contact support with your order number.',
+      });
+      setPaypalCaptureKey(null);
+      return;
+    }
+
+    const orderId = pending.orderId;
+    const captureKey = `${orderId}:${paypalOrderId}`;
+    setPaypalCaptureKey(captureKey);
+    setPaypalCaptureState({ status: 'capturing', message: 'Confirming your PayPal payment securely…' });
+    let active = true;
+    capturePayPalOrderOnce(orderId, paypalOrderId)
+      .then((result) => {
+        if (!result.ok) throw new Error('PayPal has not confirmed this payment yet.');
+        if (!active) return;
+        setCart([]);
+        try {
+          sessionStorage.removeItem('zc-pending-paypal-order');
+        } catch {
+          // The payment is already confirmed; stale browser session data is harmless.
+        }
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('token');
+        cleanUrl.searchParams.delete('PayerID');
+        window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`);
+        setPaypalCaptureState({ status: 'success', message: 'PayPal payment received and verified. Your order is confirmed.' });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPaypalCaptureState({
+          status: 'error',
+          message: err instanceof Error ? err.message : 'We could not confirm the PayPal payment. Do not pay again; retry confirmation or contact support.',
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [view, paypalCaptureRetry]);
 
   useEffect(() => {
     const onPop = () => setView(parseRouteFromLocation());
@@ -1162,9 +1252,39 @@ export function App() {
                 Thank You for Your Order
               </h1>
               <p style={{ color: 'var(--zc-muted)', marginTop: 14 }}>
-                Reference number: <strong>{view.orderNumber || 'Confirmed'}</strong>. Your order
-                has been recorded in our system and is awaiting payment verification/fulfillment.
+                Reference number: <strong>{view.orderNumber || 'Confirmed'}</strong>.
+                {paypalCaptureState.status === 'idle'
+                  ? ' Your order has been recorded and is awaiting payment verification/fulfillment.'
+                  : ` ${paypalCaptureState.message}`}
               </p>
+              {paypalCaptureState.status === 'capturing' && (
+                <div className="zc-alert zc-alert--info" role="status" style={{ marginTop: 18 }}>
+                  {paypalCaptureState.message}
+                </div>
+              )}
+              {paypalCaptureState.status === 'success' && (
+                <div className="zc-alert zc-alert--ok" role="status" style={{ marginTop: 18 }}>
+                  {paypalCaptureState.message}
+                </div>
+              )}
+              {paypalCaptureState.status === 'error' && (
+                <div className="zc-alert zc-alert--error" role="alert" style={{ marginTop: 18 }}>
+                  {paypalCaptureState.message}
+                  {paypalCaptureKey && (
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--secondary zc-btn--sm"
+                      style={{ marginTop: 12 }}
+                      onClick={() => {
+                        paypalCaptureRequests.delete(paypalCaptureKey);
+                        setPaypalCaptureRetry((value) => value + 1);
+                      }}
+                    >
+                      Retry payment confirmation
+                    </button>
+                  )}
+                </div>
+              )}
               <div
                 style={{
                   marginTop: 26,
