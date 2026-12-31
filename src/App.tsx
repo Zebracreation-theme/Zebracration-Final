@@ -38,7 +38,6 @@ import { SizeGuideModal, SizeGuidePanel } from './components/SizeGuideModal';
 import { cleanFabricSummary, getProductFitProfile } from './data/sizeGuide';
 import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
-import { GeoBlockedBanner } from './components/GeoBlockedBanner';
 import { CollectionView } from './components/CollectionView';
 import { StyleHubView } from './components/StyleHubView';
 import { BackToSchoolView } from './components/BackToSchoolView';
@@ -174,6 +173,20 @@ function setMetaTag(attrName: 'name' | 'property', key: string, content: string)
   tag.setAttribute('content', content);
 }
 
+function setHeadLink(rel: string, href: string, hreflang?: string) {
+  const selector = hreflang
+    ? `link[rel="${rel}"][hreflang="${hreflang}"]`
+    : `link[rel="${rel}"]:not([hreflang])`;
+  let link = document.querySelector(selector);
+  if (!link) {
+    link = document.createElement('link');
+    link.setAttribute('rel', rel);
+    if (hreflang) link.setAttribute('hreflang', hreflang);
+    document.head.appendChild(link);
+  }
+  link.setAttribute('href', href);
+}
+
 function syncHeadSeo(
   title: string,
   description: string,
@@ -191,22 +204,21 @@ function syncHeadSeo(
   document.title = title;
   setMetaTag('name', 'description', description);
   setMetaTag('name', 'robots', noindex ? 'noindex, nofollow' : 'index, follow');
+  setMetaTag('name', 'geo.region', 'US');
+  setMetaTag('name', 'geo.placename', 'United States');
   setMetaTag('property', 'og:title', title);
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', canonicalUrl);
   setMetaTag('property', 'og:image', resolvedImage);
+  setMetaTag('property', 'og:locale', 'en_US');
   setMetaTag('property', 'og:type', canonicalPath.startsWith('/products/') ? 'product' : 'website');
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
   setMetaTag('name', 'twitter:image', resolvedImage);
 
-  let canonical = document.querySelector('link[rel="canonical"]');
-  if (!canonical) {
-    canonical = document.createElement('link');
-    canonical.setAttribute('rel', 'canonical');
-    document.head.appendChild(canonical);
-  }
-  canonical.setAttribute('href', canonicalUrl);
+  setHeadLink('canonical', canonicalUrl);
+  setHeadLink('alternate', canonicalUrl, 'en-US');
+  setHeadLink('alternate', canonicalUrl, 'x-default');
 }
 
 export function App() {
@@ -218,10 +230,6 @@ export function App() {
   const [currentSeason, setCurrentSeason] = useState<'spring' | 'summer' | 'fall' | 'winter'>('fall');
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [geoBlocked, setGeoBlocked] = useState<{ blocked: boolean; country: string }>({
-    blocked: false,
-    country: 'US',
-  });
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -321,14 +329,6 @@ export function App() {
 
   useEffect(() => {
     loadCatalog();
-    storefrontApi
-      .getGeoStatus()
-      .then((geo) => {
-        if (!geo.allowed) {
-          setGeoBlocked({ blocked: true, country: geo.country });
-        }
-      })
-      .catch(() => undefined);
     adminApi
       .getAuthStatus()
       .then((status) => {
@@ -760,15 +760,6 @@ export function App() {
       setContactError(err instanceof Error ? err.message : 'Unable to send message.');
     }
   };
-
-  // Show US-only restriction banner for non-US visitors on public shopping routes (never blocks /admin)
-  if (geoBlocked.blocked && view.name !== 'admin') {
-    return (
-      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-        <GeoBlockedBanner country={geoBlocked.country} />
-      </div>
-    );
-  }
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>

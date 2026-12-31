@@ -396,20 +396,17 @@ async function startServer() {
     next();
   });
 
-  // ---------------- Geo Check Status ----------------
+  // ---------------- Geo & Market Status (Open Browsing; US SEO & Shipping Focus) ----------------
 
   app.get('/api/geo-status', async (req, res) => {
-    const state = await readStore();
-    const crawler = isSearchCrawler(req.headers['user-agent']);
     const detected = detectVisitorCountry(req.headers);
-    const enforce = state.store_settings.enforce_us_geo_restriction || process.env.ENFORCE_US_GEO_RESTRICTION === 'true';
-    const allowed = !enforce || crawler || !detected || detected === 'US';
     res.json({
-      allowed,
-      country: detected ?? 'US',
-      enforced: enforce,
+      allowed: true,
+      country: detected || 'US',
+      enforced: false,
       market: 'US',
       currency: 'USD',
+      targetAudience: 'en-US',
     });
   });
 
@@ -720,17 +717,8 @@ async function startServer() {
     }
 
     try {
-      // Enforce server-side geo block on checkout when enabled
+      // Load catalog & promos (checkout validates US shipping address & USD without IP-blocking visitors)
       const [state, promos] = await Promise.all([readStore(), getPromoCodes()]);
-      const detectedCountry = detectVisitorCountry(req.headers);
-      if (
-        (state.store_settings.enforce_us_geo_restriction || process.env.ENFORCE_US_GEO_RESTRICTION === 'true') &&
-        detectedCountry &&
-        detectedCountry !== 'US'
-      ) {
-        res.status(403).json({ error: 'Checkout is only available to customers in the United States.' });
-        return;
-      }
 
       const { quote, error: quoteErr } = buildServerQuote(
         state,
@@ -3285,7 +3273,7 @@ async function startServer() {
         defaultTaxRate: s.default_tax_rate,
         stateTaxRates: s.state_tax_rates,
         lowStockThreshold: s.low_stock_threshold,
-        enforceUsGeoRestriction: s.enforce_us_geo_restriction,
+        enforceUsGeoRestriction: false,
         supportEmail: s.support_email,
         activeSeasonRegion: s.active_season_region || 'US',
       },
@@ -3299,7 +3287,7 @@ async function startServer() {
       freeShippingThreshold: z.number().min(0).max(5000),
       defaultTaxRate: z.number().min(0).max(0.25),
       lowStockThreshold: z.number().int().min(0).max(500),
-      enforceUsGeoRestriction: z.boolean(),
+      enforceUsGeoRestriction: z.boolean().optional(),
       supportEmail: z.string().trim().email().max(180),
       activeSeasonRegion: z.enum(['US', 'EU', 'AU']).optional(),
     });
@@ -3316,7 +3304,7 @@ async function startServer() {
       free_shipping_threshold: parsed.data.freeShippingThreshold,
       default_tax_rate: parsed.data.defaultTaxRate,
       low_stock_threshold: parsed.data.lowStockThreshold,
-      enforce_us_geo_restriction: parsed.data.enforceUsGeoRestriction,
+      enforce_us_geo_restriction: false,
       support_email: parsed.data.supportEmail,
       active_season_region: parsed.data.activeSeasonRegion ?? current.active_season_region ?? 'US',
       updated_at: new Date().toISOString(),

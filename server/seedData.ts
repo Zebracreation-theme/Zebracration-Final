@@ -2099,7 +2099,7 @@ export function createInitialSeedState(): LocalStoreState {
       IL: 0.0625,
     },
     low_stock_threshold: 5,
-    enforce_us_geo_restriction: process.env.ENFORCE_US_GEO_RESTRICTION === 'true',
+    enforce_us_geo_restriction: false,
     support_email: 'support@zebracreation.us',
     active_season_region: 'US',
     regional_calendars: DEFAULT_REGIONAL_CALENDARS,

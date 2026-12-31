@@ -25,9 +25,9 @@ export function getValidatedIndexNowKey(): string | null {
   return /^[a-zA-Z0-9-]{8,128}$/.test(raw) ? raw : null;
 }
 
-const HOME_SEO_TITLE = 'Women’s Fashion, Dresses, Skirts & Educator Styles | Zebra Creation';
+const HOME_SEO_TITLE = 'Women’s Dresses, Skirts & Teacher Styles USA | Zebra Creation';
 const HOME_SEO_DESCRIPTION =
-  'Shop print-on-demand women’s dresses, tops, leggings, skater skirts, curated aesthetics & US Back to School teacher clothing. Sizes XS–2XL, USD pricing, USA shipping.';
+  'Shop US women’s dresses, tops, leggings, skater skirts & Back to School teacher styles in XS–2XL. USD pricing with fast United States shipping.';
 
 const HOME_FAQ_SCHEMA = [
   {
@@ -258,6 +258,8 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
     .map(
       (u) => `  <url>
     <loc>${escapeXml(u.loc)}</loc>
+    <xhtml:link rel="alternate" hreflang="en-US" href="${escapeXml(u.loc)}" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(u.loc)}" />
     <lastmod>${escapeXml(u.lastmod)}</lastmod>
     <changefreq>${u.changefreq}</changefreq>
     <priority>${u.priority}</priority>
@@ -266,7 +268,7 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
     .join('\n');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
 ${urlsXml}
 </urlset>`;
 }
@@ -1236,6 +1238,11 @@ export function renderSeoHtml(
           name: hydrated.h1Heading || hydrated.name,
           description: hydrated.description,
           url: canonical,
+          inLanguage: 'en-US',
+          audience: {
+            '@type': 'PeopleAudience',
+            geographicArea: { '@type': 'Country', name: 'United States' },
+          },
         });
         jsonLdBlocks.push({
           '@context': 'https://schema.org',
@@ -1303,6 +1310,14 @@ export function renderSeoHtml(
       name: state.store_settings.store_name || 'Zebra Creation',
       url: baseUrl,
       logo: `${baseUrl}/media/hero_banner_1798357958610.webp`,
+      areaServed: { '@type': 'Country', name: 'United States' },
+      address: { '@type': 'PostalAddress', addressCountry: 'US' },
+      contactPoint: {
+        '@type': 'ContactPoint',
+        contactType: 'customer service',
+        areaServed: 'US',
+        availableLanguage: 'English',
+      },
       sameAs: ['https://zebracreation.store/'],
     });
     jsonLdBlocks.push({
@@ -1310,6 +1325,7 @@ export function renderSeoHtml(
       '@type': 'WebSite',
       name: state.store_settings.store_name || 'Zebra Creation',
       url: baseUrl,
+      inLanguage: 'en-US',
       potentialAction: {
         '@type': 'SearchAction',
         target: `${baseUrl}/collections/all?q={search_term_string}`,
@@ -1348,7 +1364,12 @@ export function renderSeoHtml(
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta name="robots" content="${escapeHtml(robots)}" />`,
+    `<meta http-equiv="content-language" content="en-US" />`,
+    `<meta name="geo.region" content="US" />`,
+    `<meta name="geo.placename" content="United States" />`,
     `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
+    `<link rel="alternate" hreflang="en-US" href="${escapeHtml(canonical)}" />`,
+    `<link rel="alternate" hreflang="x-default" href="${escapeHtml(canonical)}" />`,
     `<meta property="og:title" content="${escapeHtml(title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:type" content="${productMatch ? 'product' : 'website'}" />`,

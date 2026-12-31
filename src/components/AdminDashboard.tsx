@@ -1006,7 +1006,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         freeShippingThreshold: Number(settings.freeShippingThreshold),
         defaultTaxRate: Number(settings.defaultTaxRate),
         lowStockThreshold: Number(settings.lowStockThreshold),
-        enforceUsGeoRestriction: settings.enforceUsGeoRestriction,
+        enforceUsGeoRestriction: false,
         supportEmail: settings.supportEmail,
       });
       flash('ok', 'Store settings saved.');
@@ -2880,7 +2880,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   freeShippingThreshold: Number(settings.freeShippingThreshold),
                   defaultTaxRate: Number(settings.defaultTaxRate),
                   lowStockThreshold: Number(settings.lowStockThreshold),
-                  enforceUsGeoRestriction: settings.enforceUsGeoRestriction,
+                  enforceUsGeoRestriction: false,
                   supportEmail: settings.supportEmail,
                   activeSeasonRegion: region,
                 });
@@ -2944,14 +2944,18 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 <input className="zc-input" type="number" min="0" value={settings.lowStockThreshold} onChange={(e) => setSettings({ ...settings, lowStockThreshold: Number(e.target.value) })} />
               </div>
               <div className="zc-field zc-field--full">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.94rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.enforceUsGeoRestriction}
-                    onChange={(e) => setSettings({ ...settings, enforceUsGeoRestriction: e.target.checked })}
-                  />
-                  Restrict non-US visitors (search engine crawlers remain allowed for SEO indexing)
-                </label>
+                <div
+                  style={{
+                    padding: '12px 16px',
+                    borderRadius: 12,
+                    background: 'var(--zc-lilac)',
+                    color: 'var(--zc-ink)',
+                    fontSize: '0.88rem',
+                    lineHeight: 1.55,
+                  }}
+                >
+                  <strong>US SEO &amp; Audience Mode Active:</strong> Storefront browsing is open globally (no visitor geo-blocking). Search metadata, <code>hreflang=&quot;en-US&quot;</code>, <code>geo.region=&quot;US&quot;</code>, and Schema.org target US shoppers, and checkout remains restricted to US shipping addresses in USD ($).
+                </div>
               </div>
             </div>
             <button type="submit" className="zc-btn" style={{ marginTop: 20 }}>
