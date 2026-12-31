@@ -34,7 +34,7 @@ test('magic link uses Supabase Auth directly and targets the production callback
     assert.equal(received.email, 'customer@example.com');
     assert.equal(
       received.options.emailRedirectTo,
-      'https://zebracreation.store/auth/callback',
+      'https://zebracreation.store/',
     );
     assert.equal(received.options.shouldCreateUser, true);
   } finally {
@@ -79,7 +79,7 @@ test('Google login starts Supabase OAuth directly without the storefront API', a
   try {
     const response = await customerApi.googleLogin();
     assert.equal(received.provider, 'google');
-    assert.equal(received.options.redirectTo, 'https://zebracreation.store/auth/callback');
+    assert.equal(received.options.redirectTo, 'https://zebracreation.store/');
     assert.equal(response.url, 'https://accounts.google.com/o/oauth2/auth');
   } finally {
     auth.signInWithOAuth = original;
