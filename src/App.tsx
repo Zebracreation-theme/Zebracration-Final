@@ -188,7 +188,7 @@ export function App() {
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
   const [paypalCaptureState, setPaypalCaptureState] = useState<{
-    status: 'idle' | 'capturing' | 'success' | 'error';
+    status: 'idle' | 'capturing' | 'checking' | 'pending' | 'success' | 'error';
     message: string;
   }>({ status: 'idle', message: '' });
   const [paypalCaptureRetry, setPaypalCaptureRetry] = useState(0);
@@ -230,64 +230,148 @@ export function App() {
       setPaypalCaptureKey(null);
       return;
     }
-    const paypalOrderId = new URLSearchParams(window.location.search).get('token');
-    if (!paypalOrderId) {
-      setPaypalCaptureState({ status: 'idle', message: '' });
-      setPaypalCaptureKey(null);
-      return;
-    }
 
-    let pending: { orderId?: unknown; orderNumber?: unknown } | null = null;
+    const query = new URLSearchParams(window.location.search);
+    const paypalOrderId = query.get('token');
+    let pending: {
+      orderId?: unknown;
+      orderNumber?: unknown;
+      email?: unknown;
+      paymentMethod?: unknown;
+      paypalOrderId?: unknown;
+      sessionId?: unknown;
+    } | null = null;
     try {
-      const saved = sessionStorage.getItem('zc-pending-paypal-order');
-      pending = saved ? JSON.parse(saved) as { orderId?: unknown; orderNumber?: unknown } : null;
+      const saved = sessionStorage.getItem('zc-pending-checkout') ||
+        (paypalOrderId ? sessionStorage.getItem('zc-pending-paypal-order') : null);
+      pending = saved ? JSON.parse(saved) as typeof pending : null;
     } catch {
       pending = null;
     }
+
     if (
       !pending ||
-      typeof pending.orderId !== 'string' ||
       typeof pending.orderNumber !== 'string' ||
-      pending.orderNumber !== view.orderNumber
+      pending.orderNumber !== view.orderNumber ||
+      typeof pending.email !== 'string' ||
+      !pending.email.includes('@')
     ) {
       setPaypalCaptureState({
         status: 'error',
-        message: 'We could not match this PayPal return to the order in this browser session. Do not submit another payment; contact support with your order number.',
+        message: 'We cannot verify this payment from the current browser session. Do not pay again. Check your order email or contact support with your order number.',
       });
       setPaypalCaptureKey(null);
       return;
     }
 
-    const orderId = pending.orderId;
-    const captureKey = `${orderId}:${paypalOrderId}`;
-    setPaypalCaptureKey(captureKey);
-    setPaypalCaptureState({ status: 'capturing', message: 'Confirming your PayPal payment securely…' });
+    const orderNumber = pending.orderNumber;
+    const email = pending.email.toLowerCase();
     let active = true;
-    capturePayPalOrderOnce(orderId, paypalOrderId)
-      .then((result) => {
-        if (!result.ok) throw new Error('PayPal has not confirmed this payment yet.');
-        if (!active) return;
-        setCart([]);
-        try {
-          sessionStorage.removeItem('zc-pending-paypal-order');
-        } catch {
-          // The payment is already confirmed; stale browser session data is harmless.
-        }
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete('token');
-        cleanUrl.searchParams.delete('PayerID');
-        window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`);
-        setPaypalCaptureState({ status: 'success', message: 'PayPal payment received and verified. Your order is confirmed.' });
-      })
-      .catch((err) => {
-        if (!active) return;
-        setPaypalCaptureState({
-          status: 'error',
-          message: err instanceof Error ? err.message : 'We could not confirm the PayPal payment. Do not pay again; retry confirmation or contact support.',
-        });
+    let timer: number | undefined;
+
+    const finishPaid = () => {
+      if (!active) return;
+      setCart([]);
+      try {
+        sessionStorage.removeItem('zc-pending-checkout');
+        sessionStorage.removeItem('zc-pending-paypal-order');
+      } catch {
+        // Payment is verified; retaining stale session data is harmless.
+      }
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('token');
+      cleanUrl.searchParams.delete('PayerID');
+      cleanUrl.searchParams.delete('session_id');
+      window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`);
+      setPaypalCaptureKey(null);
+      setPaypalCaptureState({
+        status: 'success',
+        message: `${String(pending?.paymentMethod || 'Online').toUpperCase()} payment verified. Your order is confirmed.`,
       });
+    };
+
+    const finishFailed = (message: string) => {
+      if (!active) return;
+      setPaypalCaptureKey(null);
+      setPaypalCaptureState({ status: 'error', message });
+    };
+
+    if (paypalOrderId) {
+      if (
+        pending.paymentMethod !== 'paypal' ||
+        typeof pending.orderId !== 'string' ||
+        (typeof pending.paypalOrderId === 'string' && pending.paypalOrderId !== paypalOrderId)
+      ) {
+        finishFailed('The PayPal return does not match this checkout session. Do not pay again; contact support with your order number.');
+        return;
+      }
+      const captureKey = `${pending.orderId}:${paypalOrderId}`;
+      setPaypalCaptureKey(captureKey);
+      setPaypalCaptureState({ status: 'capturing', message: 'Confirming your PayPal payment securely…' });
+      capturePayPalOrderOnce(pending.orderId, paypalOrderId)
+        .then((result) => {
+          if (!result.ok) throw new Error('PayPal has not confirmed this payment yet.');
+          finishPaid();
+        })
+        .catch((err) => {
+          if (!active) return;
+          const message = err instanceof Error ? err.message : 'We could not confirm the PayPal payment.';
+          const manualReview = /hold expired|manual review|do not pay again/i.test(message);
+          setPaypalCaptureState({
+            status: 'error',
+            message: manualReview
+              ? `${message} Contact support; do not retry payment.`
+              : `${message} Do not pay again. Retry confirmation or contact support.`,
+          });
+        });
+    } else {
+      // Stripe and Payoneer confirm asynchronously through signed server webhooks.
+      // Poll the privacy-protected order lookup; only a database 'paid' state clears the cart.
+      setPaypalCaptureKey(null);
+      setPaypalCaptureState({ status: 'checking', message: 'Checking your payment confirmation securely…' });
+      const checkStatus = async (attempt: number) => {
+        try {
+          const result = await storefrontApi.lookupOrder(orderNumber, email);
+          if (!active) return;
+          const paymentStatus = String(result.tracking.paymentStatus).toLowerCase();
+          const orderStatus = String(result.tracking.orderStatus).toLowerCase();
+          if (paymentStatus === 'paid') {
+            finishPaid();
+            return;
+          }
+          if (paymentStatus === 'failed' || paymentStatus === 'refunded' || orderStatus === 'cancelled' || orderStatus === 'refunded') {
+            finishFailed('The payment was not completed. Your cart has been kept so you can review it before trying again. Contact support if your payment provider shows a charge.');
+            return;
+          }
+          if (attempt >= 6) {
+            setPaypalCaptureState({
+              status: 'pending',
+              message: 'Your payment is still awaiting provider confirmation. Do not pay again. Your cart is محفوظ; refresh this page later or check your order email.',
+            });
+            return;
+          }
+          setPaypalCaptureState({
+            status: 'checking',
+            message: 'Payment is pending provider verification. Checking again shortly…',
+          });
+          timer = window.setTimeout(() => void checkStatus(attempt + 1), 5000);
+        } catch (err) {
+          if (!active) return;
+          if (attempt < 2) {
+            timer = window.setTimeout(() => void checkStatus(attempt + 1), 5000);
+          } else {
+            finishFailed(err instanceof Error
+              ? `${err.message} Your cart has been kept. Do not pay again until you verify the provider status.`
+              : 'Unable to check payment status. Your cart has been kept; do not pay again until you verify the provider status.');
+          }
+        }
+      };
+      void checkStatus(0);
+    }
+
     return () => {
       active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [view, paypalCaptureRetry]);
 
@@ -1257,7 +1341,7 @@ export function App() {
                   ? ' Your order has been recorded and is awaiting payment verification/fulfillment.'
                   : ` ${paypalCaptureState.message}`}
               </p>
-              {paypalCaptureState.status === 'capturing' && (
+              {(paypalCaptureState.status === 'capturing' || paypalCaptureState.status === 'checking' || paypalCaptureState.status === 'pending') && (
                 <div className="zc-alert zc-alert--info" role="status" style={{ marginTop: 18 }}>
                   {paypalCaptureState.message}
                 </div>
@@ -1270,7 +1354,7 @@ export function App() {
               {paypalCaptureState.status === 'error' && (
                 <div className="zc-alert zc-alert--error" role="alert" style={{ marginTop: 18 }}>
                   {paypalCaptureState.message}
-                  {paypalCaptureKey && (
+                  {paypalCaptureKey && !/hold expired|manual review|do not retry/i.test(paypalCaptureState.message) && (
                     <button
                       type="button"
                       className="zc-btn zc-btn--secondary zc-btn--sm"
