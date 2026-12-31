@@ -33,6 +33,7 @@ import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { SearchModal } from './components/SearchModal';
 import { SizeGuideModal } from './components/SizeGuideModal';
 import { ProductReviewsSection } from './components/ProductReviewsSection';
+import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
 
 const CheckoutView = lazy(() =>
@@ -202,6 +203,15 @@ export function App() {
       return [];
     }
   });
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('zc-recently-viewed-v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(0, 10) : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
     try {
@@ -210,6 +220,14 @@ export function App() {
       // Ignore storage errors
     }
   }, [favoriteIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('zc-recently-viewed-v1', JSON.stringify(recentlyViewedIds));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [recentlyViewedIds]);
 
   const toggleFavorite = useCallback((productId: string) => {
     setFavoriteIds((prev) =>
@@ -371,6 +389,10 @@ export function App() {
     }
     setSelectedImageIdx(0);
     setStockNotice(null);
+    setRecentlyViewedIds((prev) => {
+      if (prev[0] === activeProduct.id) return prev;
+      return [activeProduct.id, ...prev.filter((id) => id !== activeProduct.id)].slice(0, 10);
+    });
   }, [activeProduct]);
 
   const selectedVariant = useMemo(() => {
@@ -558,6 +580,15 @@ export function App() {
       .map((entry) => entry.p);
   }, [activeProduct, products]);
 
+  const recentlyViewedProducts = useMemo(() => {
+    if (!activeProduct) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return recentlyViewedIds
+      .filter((id) => id !== activeProduct.id)
+      .map((id) => byId.get(id))
+      .filter((p): p is Product => Boolean(p));
+  }, [activeProduct, products, recentlyViewedIds]);
+
   // Keep browser tab <title>, description & canonical URL synchronized for SPA navigation
   useEffect(() => {
     if (view.name === 'product' && activeProduct) {
@@ -715,7 +746,6 @@ export function App() {
                         className="zc-edit-card__img"
                       />
                       <span className="zc-edit-card__scrim" aria-hidden="true" />
-                      <span className="zc-edit-card__index">{cat.index}</span>
                       <div className="zc-edit-card__body">
                         <h3 className="zc-edit-card__title">{cat.title}</h3>
                         <p className="zc-edit-card__text">{cat.text}</p>
@@ -1530,6 +1560,17 @@ export function App() {
                     ))}
                   </div>
                 </section>
+              )}
+
+              {activeProduct && recentlyViewedProducts.length > 0 && (
+                <RecentlyViewedCarousel
+                  products={recentlyViewedProducts}
+                  favoriteIds={favoriteIds}
+                  onToggleFavorite={toggleFavorite}
+                  onSelectProduct={(handle) => navigate({ name: 'product', handle })}
+                  onQuickAdd={quickAddToCart}
+                  onClearHistory={() => setRecentlyViewedIds([])}
+                />
               )}
             </div>
           </section>
