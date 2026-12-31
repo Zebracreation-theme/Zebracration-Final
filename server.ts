@@ -1430,6 +1430,90 @@ async function startServer() {
     });
   });
 
+  // Durable provider-confirmed payment exceptions requiring an administrator decision.
+  app.get('/api/admin/payment-reconciliations', requireAdmin, async (_req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.json({ cases: [] });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb
+        .from('payment_reconciliation_cases')
+        .select('id, order_id, provider, provider_order_id, provider_transaction_id, event_type, amount, currency, reason, status, resolution_notes, created_at, updated_at, resolved_at')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      const state = await readStore();
+      const cases = (data ?? []).map((item) => {
+        const row = item as Record<string, unknown>;
+        const order = state.orders.find((candidate) => candidate.id === row.order_id);
+        return {
+          id: row.id,
+          orderId: row.order_id,
+          orderNumber: order?.order_number ?? String(row.order_id),
+          provider: row.provider,
+          providerOrderId: row.provider_order_id,
+          providerTransactionId: row.provider_transaction_id,
+          eventType: row.event_type,
+          amount: Number(row.amount),
+          currency: row.currency,
+          reason: row.reason,
+          status: row.status,
+          resolutionNotes: row.resolution_notes,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+          resolvedAt: row.resolved_at,
+        };
+      });
+      res.json({ cases });
+    } catch (err) {
+      console.error('Payment reconciliation queue read failed:', err);
+      res.status(500).json({ error: 'Unable to load payment reconciliation cases.' });
+    }
+  });
+
+  app.patch('/api/admin/payment-reconciliations/:id', requireAdmin, async (req, res) => {
+    const parsed = z.object({
+      status: z.enum(['resolved_fulfilled', 'refund_required', 'refunded', 'dismissed']),
+      resolutionNotes: z.string().trim().min(3).max(2000),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Choose a valid resolution and provide at least 3 characters of notes.' });
+      return;
+    }
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Payment reconciliation requires Supabase.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const now = new Date().toISOString();
+      const { data, error } = await sb
+        .from('payment_reconciliation_cases')
+        .update({
+          status: parsed.data.status,
+          resolution_notes: parsed.data.resolutionNotes,
+          resolved_by: req.admin?.sub ?? null,
+          resolved_at: now,
+          updated_at: now,
+        })
+        .eq('id', req.params.id)
+        .eq('status', 'needs_review')
+        .select('id, status')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        res.status(409).json({ error: 'Case not found or already resolved. Refresh the queue.' });
+        return;
+      }
+      res.json({ ok: true, status: data.status });
+    } catch (err) {
+      console.error('Payment reconciliation case update failed:', err);
+      res.status(500).json({ error: 'Unable to save payment reconciliation resolution.' });
+    }
+  });
+
   // Admin Products CRUD
   app.get('/api/admin/products', requireAdmin, async (_req, res) => {
     const state = await readStore();
