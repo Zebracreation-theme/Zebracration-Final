@@ -755,6 +755,7 @@ export interface FinalizeOrderResult {
   order: DbOrder | null;
   insufficientStock?: string;
   errorReason?: string;
+  reconciliationRecorded?: boolean;
 }
 
 /**
@@ -798,20 +799,43 @@ export async function finalizePaidOrder(params: {
     const status = payload.status ?? 'not_found';
     const order = payload.order ? normalizeOrder(payload.order) : null;
 
-    if (status === 'insufficient_stock') {
+    if (status === 'insufficient_stock' || status === 'reservation_expired') {
+      const reason = payload.message ||
+        (status === 'insufficient_stock'
+          ? 'Provider confirmed payment but inventory is insufficient.'
+          : 'Provider confirmed payment after the inventory reservation expired.');
+      const { data: reviewData, error: reviewError } = await sb.rpc('record_payment_reconciliation_case', {
+        p_order_id: params.orderId,
+        p_provider: params.provider,
+        p_provider_order_id: params.providerOrderId,
+        p_provider_transaction_id: params.providerTransactionId,
+        p_idempotency_key: `reconcile:${params.idempotencyKey}`,
+        p_event_type: params.eventType,
+        p_amount: params.amount,
+        p_currency: currency,
+        p_reason: reason,
+        p_raw_payload: params.rawPayload,
+      });
+      assertNoDbError('rpc:record_payment_reconciliation_case', reviewError);
+      const review = (reviewData ?? {}) as { status?: string };
+      if (review.status !== 'recorded' && review.status !== 'already_recorded') {
+        throw new Error('Payment requires review, but its reconciliation record could not be confirmed.');
+      }
       return {
         status,
         alreadyProcessed: false,
         order,
-        insufficientStock: payload.message || 'Insufficient inventory for one or more items.',
+        reconciliationRecorded: true,
+        ...(status === 'insufficient_stock'
+          ? { insufficientStock: reason }
+          : { errorReason: reason }),
       };
     }
     if (
       status === 'provider_mismatch' ||
       status === 'reference_mismatch' ||
       status === 'currency_mismatch' ||
-      status === 'amount_mismatch' ||
-      status === 'reservation_expired'
+      status === 'amount_mismatch'
     ) {
       return {
         status,
