@@ -7,7 +7,6 @@ import rateLimit from 'express-rate-limit';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
 import {
   createOrderRecord,
   deleteCategoryById,
@@ -17,6 +16,8 @@ import {
   getOrdersForCustomer,
   getStorageMode,
   getSupabaseAdmin,
+  createSupabaseAuthClient,
+  findOrderWithItemsByNumber,
   isSupabaseConfigured,
   readStore,
   saveAdminRecord,
@@ -66,9 +67,85 @@ import {
 import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
 import type { DbOrder, DbOrderItem, DbProductImage, DbProductVariant, DbInventory } from './server/types.ts';
+import type { OrderTrackingDetails, OrderTrackingStep } from './src/types/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function buildOrderTrackingDetails(
+  order: DbOrder,
+  items: DbOrderItem[],
+  supportEmail: string,
+  includeShippingAddress: boolean,
+): OrderTrackingDetails {
+  const status = order.order_status;
+  const paid = order.payment_status === 'paid' || order.payment_status === 'authorized' ||
+    ['Paid', 'Processing', 'Shipped', 'Delivered'].includes(status);
+  const processing = ['Processing', 'Shipped', 'Delivered'].includes(status);
+  const shipped = ['Shipped', 'Delivered'].includes(status);
+  const delivered = status === 'Delivered';
+  const halted = status === 'Cancelled' || status === 'Refunded';
+  const timeline: OrderTrackingStep[] = [
+    { key: 'placed', label: 'Order placed', description: 'Your order was received.', state: 'complete', timestamp: order.created_at },
+    { key: 'paid', label: 'Payment confirmed', description: 'Payment verification for this order.', state: paid ? 'complete' : order.payment_status === 'failed' ? 'halted' : halted ? 'upcoming' : 'current', timestamp: null },
+    { key: 'processing', label: 'Preparing your order', description: 'Your items are being prepared for dispatch.', state: shipped ? 'complete' : status === 'Processing' ? 'current' : paid && !halted ? 'current' : 'upcoming', timestamp: null },
+    { key: 'shipped', label: 'Shipped', description: 'Your parcel has been handed to the carrier.', state: delivered ? 'complete' : status === 'Shipped' ? 'current' : 'upcoming', timestamp: null },
+    { key: 'delivered', label: 'Delivered', description: 'Your parcel has reached its destination.', state: delivered ? 'complete' : 'upcoming', timestamp: null },
+  ];
+  if (status === 'Cancelled') {
+    timeline.push({ key: 'cancelled', label: 'Cancelled', description: 'This order was cancelled.', state: 'halted', timestamp: order.updated_at });
+  } else if (status === 'Refunded' || order.payment_status === 'refunded') {
+    timeline.push({ key: 'refunded', label: 'Refunded', description: 'A refund has been recorded for this order.', state: 'halted', timestamp: order.updated_at });
+  }
+
+  return {
+    orderNumber: order.order_number,
+    paymentStatus: order.payment_status,
+    orderStatus: order.order_status,
+    paymentMethod: order.payment_method,
+    subtotal: Number(order.subtotal),
+    discountTotal: Number(order.discount_total),
+    shippingAmount: Number(order.shipping_amount),
+    taxAmount: Number(order.tax_amount),
+    totalAmount: Number(order.total_amount),
+    currency: 'USD',
+    trackingNumber: order.tracking_number,
+    carrier: order.tracking_number ? { name: 'Carrier', trackingUrl: null } : null,
+    estimatedWindow: shipped
+      ? 'Check with the carrier for the latest delivery estimate.'
+      : 'A delivery estimate will be available after shipment.',
+    destination: {
+      city: order.shipping_city,
+      state: order.shipping_state,
+      country: 'US',
+      ...(includeShippingAddress ? {
+        name: order.customer_name,
+        address: order.shipping_address,
+        zip: order.shipping_zip,
+      } : {}),
+    },
+    items: items.map((item) => ({
+      id: item.id,
+      orderId: item.order_id,
+      productId: item.product_id,
+      variantId: item.variant_id,
+      productTitle: item.product_title,
+      productImage: item.product_image || '',
+      sku: item.sku,
+      size: item.size,
+      color: item.color,
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unit_price),
+      discountAmount: Number(item.discount_amount),
+      lineTotal: Number(item.line_total),
+    })),
+    timeline,
+    createdAt: order.created_at,
+    updatedAt: order.updated_at,
+    supportEmail,
+    refreshedAt: new Date().toISOString(),
+  };
+}
 
 declare global {
   namespace Express {
@@ -80,6 +157,9 @@ declare global {
 }
 
 async function startServer() {
+  if (IS_PROD && !isSupabaseConfigured()) {
+    throw new Error('Production startup blocked: configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; local JSON fallback is disabled in production.');
+  }
   const app = express();
   app.set('trust proxy', 1);
 
@@ -156,59 +236,45 @@ async function startServer() {
       return;
     }
 
-    // 1. Check HMAC session token issued by our server
-    const session = verifySessionToken(token);
-    if (session) {
-      req.admin = session;
-      next();
-      return;
+    // HMAC sessions are reserved for local fallback mode. Supabase mode always requires a verified Auth JWT.
+    if (!isSupabaseConfigured()) {
+      const session = verifySessionToken(token);
+      if (session) {
+        req.admin = session;
+        next();
+        return;
+      }
     }
 
-    // 2. If Supabase is configured, verify Supabase Auth JWT and check admins allowlist
     if (isSupabaseConfigured()) {
       try {
         const sb = getSupabaseAdmin()!;
         const { data, error } = await sb.auth.getUser(token);
-        if (!error && data.user?.id) {
-          const email = data.user.email?.toLowerCase() ?? '';
-          const emailVerified = Boolean(data.user.email_confirmed_at);
-          const { data: adminByUid, error: uidErr } = await sb
-            .from('admins')
-            .select('id, email, full_name, is_active')
-            .eq('user_id', data.user.id)
-            .eq('is_active', true)
-            .maybeSingle();
-          if (uidErr) {
-            console.error('Admin allowlist lookup error (user_id):', uidErr.message);
-            res.status(500).json({ error: 'Unable to verify administrator access.' });
-            return;
-          }
-          let adminRow = adminByUid;
-          if (!adminRow && email && emailVerified) {
-            const { data: adminByEmail, error: emailErr } = await sb
-              .from('admins')
-              .select('id, email, full_name, is_active')
-              .eq('email', email)
-              .eq('is_active', true)
-              .maybeSingle();
-            if (emailErr) {
-              console.error('Admin allowlist lookup error (email):', emailErr.message);
-              res.status(500).json({ error: 'Unable to verify administrator access.' });
-              return;
-            }
-            adminRow = adminByEmail;
-          }
-          if (adminRow) {
-            req.admin = {
-              sub: data.user.id,
-              email: adminRow.email as string,
-              name: (adminRow.full_name as string) || 'Store Admin',
-              role: 'admin',
-              exp: Math.floor(Date.now() / 1000) + 3600,
-            };
-            next();
-            return;
-          }
+        if (error || !data.user?.id || !data.user.email_confirmed_at) {
+          res.status(401).json({ error: 'Invalid or unverified administrator session.' });
+          return;
+        }
+        const { data: adminRow, error: adminErr } = await sb
+          .from('admins')
+          .select('id, email, full_name, is_active')
+          .eq('user_id', data.user.id)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (adminErr) {
+          console.error('Admin allowlist lookup error:', adminErr.message);
+          res.status(500).json({ error: 'Unable to verify administrator access.' });
+          return;
+        }
+        if (adminRow && adminRow.email?.toLowerCase() === data.user.email?.toLowerCase()) {
+          req.admin = {
+            sub: data.user.id,
+            email: adminRow.email as string,
+            name: (adminRow.full_name as string) || 'Store Admin',
+            role: 'admin',
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          };
+          next();
+          return;
         }
       } catch (err) {
         console.error('Supabase admin verification error:', err);
@@ -913,29 +979,158 @@ async function startServer() {
 
     const orderNumber = parsed.data.orderNumber.toUpperCase();
     const email = parsed.data.email.toLowerCase();
-
     try {
-      const state = await readStore();
-      const order = state.orders.find((o) => o.order_number.toUpperCase() === orderNumber);
-
-      // Use the same response for unknown order numbers and email mismatches to prevent enumeration.
-      if (!order || order.customer_email.trim().toLowerCase() !== email) {
+      const found = await findOrderWithItemsByNumber(orderNumber);
+      if (!found || found.order.customer_email.trim().toLowerCase() !== email) {
         res.status(404).json({ error: 'Order not found. Check the order number and email address.' });
         return;
       }
-
-      res.json({
-        orderNumber: order.order_number,
-        paymentStatus: order.payment_status,
-        orderStatus: order.order_status,
-        totalAmount: order.total_amount,
-        currency: order.currency,
-        paymentMethod: order.payment_method,
-        createdAt: order.created_at,
-      });
+      res.json({ tracking: buildOrderTrackingDetails(found.order, found.items, found.supportEmail, false) });
     } catch (err) {
       console.error('Order lookup error:', err);
       res.status(500).json({ error: 'Unable to look up this order right now.' });
+    }
+  });
+
+  // ---------------- Customer Supabase Auth & Own Orders ----------------
+
+  app.post('/api/auth/customer/signup', authLimiter, async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase database is not configured.' });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      password: z.string().min(8, 'Password must be at least 8 characters.').max(120),
+      fullName: z.string().trim().min(2).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid signup fields.' });
+      return;
+    }
+    const authClient = createSupabaseAuthClient();
+    if (!authClient) {
+      res.status(503).json({ error: 'Supabase Auth requires SUPABASE_ANON_KEY to be configured on the server.' });
+      return;
+    }
+    const { data, error } = await authClient.auth.signUp({
+      email: parsed.data.email.toLowerCase(),
+      password: parsed.data.password,
+      options: { data: { full_name: parsed.data.fullName } },
+    });
+    if (error) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    res.status(201).json({
+      user: data.user ? { id: data.user.id, email: data.user.email } : null,
+      token: data.session?.access_token ?? null,
+      confirmationRequired: !data.session,
+    });
+  });
+
+  app.post('/api/auth/customer/login', authLimiter, async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase database is not configured.' });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      password: z.string().min(1).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid credentials.' });
+      return;
+    }
+    const authClient = createSupabaseAuthClient();
+    if (!authClient) {
+      res.status(503).json({ error: 'Supabase Auth requires SUPABASE_ANON_KEY to be configured on the server.' });
+      return;
+    }
+    const { data, error } = await authClient.auth.signInWithPassword({
+      email: parsed.data.email.toLowerCase(),
+      password: parsed.data.password,
+    });
+    if (error || !data.session || !data.user?.id || !data.user.email) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    res.json({
+      token: data.session.access_token,
+      user: { id: data.user.id, email: data.user.email },
+    });
+  });
+
+  app.get('/api/customer/orders', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+    if (error || !data.user?.id) {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+      return;
+    }
+    try {
+      const orders = await getOrdersForCustomer(data.user.id);
+      const summaries = orders.map((order) => ({
+        id: order.id,
+        orderNumber: order.order_number,
+        orderStatus: order.order_status,
+        paymentStatus: order.payment_status,
+        paymentMethod: order.payment_method,
+        totalAmount: order.total_amount,
+        currency: 'USD' as const,
+        itemCount: order.items.reduce((total, item) => total + Number(item.quantity), 0),
+        trackingNumber: order.tracking_number,
+        destinationCity: order.shipping_city,
+        destinationState: order.shipping_state,
+        createdAt: order.created_at,
+        updatedAt: order.updated_at,
+        previewImage: order.items[0]?.product_image || null,
+        previewTitle: order.items[0]?.product_title || 'Zebra Creation order',
+      }));
+      res.json({ orders: summaries });
+    } catch (err) {
+      console.error('Customer orders lookup error:', err);
+      res.status(500).json({ error: 'Unable to load your orders.' });
+    }
+  });
+
+  app.get('/api/customer/orders/:orderNumber/tracking', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+    if (error || !data.user?.id) {
+      res.status(401).json({ error: 'Invalid or expired session.' });
+      return;
+    }
+    try {
+      const found = await findOrderWithItemsByNumber(req.params.orderNumber);
+      if (!found || found.order.user_id !== data.user.id) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.json({ tracking: buildOrderTrackingDetails(found.order, found.items, found.supportEmail, true) });
+    } catch (err) {
+      console.error('Customer order tracking error:', err);
+      res.status(500).json({ error: 'Unable to load order tracking.' });
     }
   });
 
@@ -1041,6 +1236,7 @@ async function startServer() {
       res.json({
         needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseConfigured(),
         supabaseConfigured: isSupabaseConfigured(),
+        supabaseAuthConfigured: Boolean(createSupabaseAuthClient()),
         storageMode: getStorageMode(),
         envAdminConfigured: envConfigured,
       });
@@ -1099,23 +1295,50 @@ async function startServer() {
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Please enter a valid email and password.' });
+      res.status(400).json({ error: 'Please enter a valid admin email and password.' });
       return;
     }
     const email = parsed.data.email.toLowerCase();
     const password = parsed.data.password;
 
-    // 1. Environment-configured admin always takes precedence
+    // In Supabase mode, only verified Supabase Auth users linked by auth.users.id may administer the store.
+    if (isSupabaseConfigured()) {
+      const authClient = createSupabaseAuthClient();
+      const adminClient = getSupabaseAdmin();
+      if (!authClient || !adminClient) {
+        res.status(503).json({ error: 'Supabase Auth requires SUPABASE_ANON_KEY to be configured on the server.' });
+        return;
+      }
+      const { data, error } = await authClient.auth.signInWithPassword({ email, password });
+      if (error || !data.session || !data.user?.id || !data.user.email_confirmed_at) {
+        res.status(401).json({ error: 'Invalid email/password or unverified administrator email.' });
+        return;
+      }
+      const { data: adminRow, error: adminErr } = await adminClient
+        .from('admins')
+        .select('id, email, full_name, is_active')
+        .eq('user_id', data.user.id)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (adminErr) {
+        console.error('Admin allowlist check error:', adminErr.message);
+        res.status(500).json({ error: 'Unable to verify administrator access.' });
+        return;
+      }
+      if (!adminRow || adminRow.email?.toLowerCase() !== data.user.email?.toLowerCase()) {
+        res.status(403).json({ error: 'This account does not have administrator access.' });
+        return;
+      }
+      res.json({ token: data.session.access_token, admin: { email: adminRow.email, name: adminRow.full_name } });
+      return;
+    }
+
+    // Local-only fallback is deliberately unavailable when Supabase is configured.
     const envPass = process.env.ADMIN_PASSWORD?.trim();
     const envEmail = (process.env.ADMIN_EMAIL?.trim() || 'admin@zebracreation.us').toLowerCase();
     if (envPass) {
       if (safeCompareStrings(email, envEmail) && safeCompareStrings(password, envPass)) {
-        const token = signSessionToken({
-          sub: 'env-admin',
-          email: envEmail,
-          name: 'Store Administrator',
-          role: 'admin',
-        });
+        const token = signSessionToken({ sub: 'env-admin', email: envEmail, name: 'Store Administrator', role: 'admin' });
         res.json({ token, admin: { email: envEmail, name: 'Store Administrator' } });
         return;
       }
@@ -1123,47 +1346,13 @@ async function startServer() {
       return;
     }
 
-    // 2. Supabase Auth sign-in when configured
-    if (isSupabaseConfigured()) {
-      const sb = getSupabaseAdmin()!;
-      const { data, error } = await sb.auth.signInWithPassword({ email, password });
-      if (!error && data.session && data.user?.email) {
-        const { data: adminRow, error: adminErr } = await sb
-          .from('admins')
-          .select('id, email, full_name, is_active')
-          .eq('email', data.user.email.toLowerCase())
-          .eq('is_active', true)
-          .maybeSingle();
-        if (adminErr) {
-          console.error('Admin allowlist check error:', adminErr.message);
-          res.status(500).json({ error: 'Unable to verify administrator access.' });
-          return;
-        }
-        if (!adminRow) {
-          res.status(403).json({ error: 'This account does not have administrator access.' });
-          return;
-        }
-        res.json({
-          token: data.session.access_token,
-          admin: { email: adminRow.email, name: adminRow.full_name },
-        });
-        return;
-      }
-    }
-
-    // 3. Local claimed scrypt-hashed admin record
     const state = await readStore();
     const matched = state.admins.find((a) => a.is_active && a.email.toLowerCase() === email);
     if (!matched || !matched.password_hash || !verifyPassword(password, matched.password_hash)) {
       res.status(401).json({ error: 'Invalid admin email or password.' });
       return;
     }
-    const token = signSessionToken({
-      sub: matched.id,
-      email: matched.email,
-      name: matched.full_name,
-      role: 'admin',
-    });
+    const token = signSessionToken({ sub: matched.id, email: matched.email, name: matched.full_name, role: 'admin' });
     res.json({ token, admin: { email: matched.email, name: matched.full_name } });
   });
 
@@ -1760,6 +1949,8 @@ async function startServer() {
   // ---------------- Frontend Serving + SSR SEO Injection ----------------
 
   if (!IS_PROD) {
+    // Vite is a development dependency; load it only in the development server path.
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'custom',
