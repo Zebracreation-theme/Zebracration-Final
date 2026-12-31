@@ -1,15 +1,23 @@
 import { createClient } from '@supabase/supabase-js';
 
-// These are public browser credentials only. Never expose a service-role key here.
+type BrowserBuildEnv = {
+  VITE_SUPABASE_URL?: string;
+  VITE_SUPABASE_ANON_KEY?: string;
+  VITE_AUTH_REDIRECT_URL?: string;
+};
+
+// import.meta.env is injected by Vite in production builds and may be absent in
+// Node-based tests. Only public Supabase URL/publishable-key values belong here.
+const buildEnv = (import.meta as ImportMeta & { env?: BrowserBuildEnv }).env;
 const projectUrl =
-  import.meta.env.VITE_SUPABASE_URL?.trim() ||
+  buildEnv?.VITE_SUPABASE_URL?.trim() ||
   'https://kiuonxjohzoecafcpdnt.supabase.co';
 const publishableKey =
-  import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ||
+  buildEnv?.VITE_SUPABASE_ANON_KEY?.trim() ||
   'sb_publishable_2R4p_tm7HDJxLSsjRbogsQ_nVE4KPqZ';
 
 export function getCustomerAuthRedirectUrl(): string {
-  const configured = import.meta.env.VITE_AUTH_REDIRECT_URL?.trim();
+  const configured = buildEnv?.VITE_AUTH_REDIRECT_URL?.trim();
   if (configured) return configured;
   if (typeof window === 'undefined') return 'https://zebracreation.store/auth/callback';
   return new URL('/auth/callback', window.location.origin).toString();
