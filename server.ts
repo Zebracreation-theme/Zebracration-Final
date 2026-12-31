@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+import { randomBytes } from 'node:crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import fs from 'node:fs/promises';
@@ -124,6 +125,15 @@ async function startServer() {
     max: 30,
     standardHeaders: true,
     legacyHeaders: false,
+  });
+
+  // Protect public order lookups against order-number and email guessing.
+  const orderLookupLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 8,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many order lookup attempts. Please try again in 15 minutes.' },
   });
 
   app.use('/api', apiLimiter);
@@ -517,9 +527,8 @@ async function startServer() {
 
       const now = new Date().toISOString();
       const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}${String(
-        Math.floor(100000 + Math.random() * 900000),
-      )}`;
+      // 128 bits of cryptographically secure entropy prevents predictable order-number enumeration.
+      const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}-${randomBytes(16).toString('hex').toUpperCase()}`;
 
       const dbOrder: DbOrder = {
         id: orderId,
@@ -888,33 +897,45 @@ async function startServer() {
     }
   });
 
-  // Public Order Status Lookup (requires both order number + matching email)
-  app.get('/api/orders/lookup', async (req, res) => {
-    const orderNumber = String(req.query.orderNumber ?? '').trim().toUpperCase();
-    const email = String(req.query.email ?? '').trim().toLowerCase();
-    if (!orderNumber) {
-      res.status(400).json({ error: 'Order number required.' });
+  // Public Order Status Lookup — require both the unpredictable order number and matching customer email.
+  const orderLookupSchema = z.object({
+    orderNumber: z.string().trim().min(1).max(80),
+    email: z.string().trim().email().max(180),
+  });
+
+  app.get('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
+    const parsed = orderLookupSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'A valid order number and customer email are required.' });
       return;
     }
-    const state = await readStore();
-    const order = state.orders.find((o) => o.order_number.toUpperCase() === orderNumber);
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
-      return;
+
+    const orderNumber = parsed.data.orderNumber.toUpperCase();
+    const email = parsed.data.email.toLowerCase();
+
+    try {
+      const state = await readStore();
+      const order = state.orders.find((o) => o.order_number.toUpperCase() === orderNumber);
+
+      // Use the same response for unknown order numbers and email mismatches to prevent enumeration.
+      if (!order || order.customer_email.trim().toLowerCase() !== email) {
+        res.status(404).json({ error: 'Order not found. Check the order number and email address.' });
+        return;
+      }
+
+      res.json({
+        orderNumber: order.order_number,
+        paymentStatus: order.payment_status,
+        orderStatus: order.order_status,
+        totalAmount: order.total_amount,
+        currency: order.currency,
+        paymentMethod: order.payment_method,
+        createdAt: order.created_at,
+      });
+    } catch (err) {
+      console.error('Order lookup error:', err);
+      res.status(500).json({ error: 'Unable to look up this order right now.' });
     }
-    if (email && order.customer_email.toLowerCase() !== email) {
-      res.status(403).json({ error: 'Email does not match order record.' });
-      return;
-    }
-    res.json({
-      orderNumber: order.order_number,
-      paymentStatus: order.payment_status,
-      orderStatus: order.order_status,
-      totalAmount: order.total_amount,
-      currency: order.currency,
-      paymentMethod: order.payment_method,
-      createdAt: order.created_at,
-    });
   });
 
   // ---------------- Customer Supabase Auth & Own Orders ----------------
