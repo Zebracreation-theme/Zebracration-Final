@@ -183,6 +183,11 @@ export const adminApi = {
     }),
   me: () => apiFetch<{ admin: { email: string; name: string } }>('/api/auth/me', {}, true),
   getOverview: () => apiFetch<AdminOverview>('/api/admin/overview', {}, true),
+  uploadProductMedia: (payload: { fileName: string; contentType: 'image/jpeg' | 'image/png' | 'image/webp'; data: string }) =>
+    apiFetch<{ url: string; path: string }>('/api/admin/product-media', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, true),
   getProducts: () => apiFetch<{ products: Product[] }>('/api/admin/products', {}, true),
   saveProduct: (payload: Record<string, unknown>) =>
     apiFetch<{ id: string; slug: string; status: ProductStatus }>(
