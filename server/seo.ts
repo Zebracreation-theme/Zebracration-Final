@@ -2,6 +2,43 @@ import { escapeHtml, escapeXml, sanitizeOriginParts } from './security.ts';
 import { hydrateCategory, hydrateProduct } from './pricing.ts';
 import type { LocalStoreState } from './types.ts';
 
+const HOME_SEO_TITLE = 'Teacher Dresses, Skirts & Leggings | Zebra Creation';
+const HOME_SEO_DESCRIPTION =
+  'Shop retro-inspired teacher dresses, skater skirts, leggings & sweatshirts for Math, Science, English, Art & History teachers. Plus premium palazzo & evening dresses.';
+
+const HOME_FAQ_SCHEMA = [
+  {
+    question: 'What sizes do teacher dresses come in?',
+    answer:
+      'Teacher apparel at Zebra Creation runs XS–2XL. Premium dress styles may vary — check the individual product size chart.',
+  },
+  {
+    question: 'Do you have science teacher dresses?',
+    answer:
+      'Yes — science teacher styles include the Botanical Science Skater Dress, Chemistry molecule prints, Astronomy constellations, and vintage herbarium silhouettes.',
+  },
+  {
+    question: 'Do you ship teacher clothing across the USA?',
+    answer:
+      'Yes — we ship across the United States in USD ($). Shipping costs and free US shipping eligibility are calculated at checkout.',
+  },
+  {
+    question: 'Are your prints subject-specific?',
+    answer:
+      'Yes. Vintage-inspired, retro prints for Math, Science, English, Art, History, Geography, Chemistry, Astronomy, Drama, Computer Science and Elementary classroom themes.',
+  },
+  {
+    question: 'What is the premium dress collection?',
+    answer:
+      'Our premium dress collection includes wide-leg palazzo co-ord sets, chiffon asymmetric tops, pleated evening sets, and formal gowns.',
+  },
+  {
+    question: 'What is the return policy?',
+    answer:
+      'Unused items in original condition may be returned or exchanged within our refund policy window for unworn, unwashed items.',
+  },
+];
+
 function resolveBaseUrl(reqHost: string | undefined, proto: string | undefined): string {
   const configured = process.env.APP_URL?.trim();
   if (configured && /^https?:\/\//i.test(configured)) {
@@ -15,9 +52,24 @@ export function buildRobotsTxt(reqHost?: string, proto?: string): string {
   return [
     'User-agent: *',
     'Allow: /',
+    'Allow: /products/',
+    'Allow: /collections/',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /checkout',
+    'Disallow: /order-confirmation',
+    'Disallow: /api/',
+    'Disallow: /*?*sort_by*',
+    'Disallow: /*?*filter*&*filter*',
+    'Disallow: /*?*preview_theme_id*',
+    '',
+    'User-agent: adsbot-google',
+    'Allow: /products/',
+    'Allow: /collections/',
+    'Allow: /contact',
+    'Allow: /policies/',
     'Disallow: /admin',
     'Disallow: /checkout',
-    'Disallow: /api/',
     '',
     `Sitemap: ${baseUrl}/sitemap.xml`,
     '',
@@ -36,10 +88,10 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
   const entries: Array<{ loc: string; lastmod: string; priority: string; changefreq: string }> = [
     { loc: `${baseUrl}/`, lastmod: today, priority: '1.0', changefreq: 'daily' },
     { loc: `${baseUrl}/collections/all`, lastmod: today, priority: '0.9', changefreq: 'daily' },
-    { loc: `${baseUrl}/contact`, lastmod: today, priority: '0.4', changefreq: 'monthly' },
-    { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.3', changefreq: 'yearly' },
-    { loc: `${baseUrl}/policies/refund-policy`, lastmod: today, priority: '0.3', changefreq: 'yearly' },
-    { loc: `${baseUrl}/policies/privacy-policy`, lastmod: today, priority: '0.3', changefreq: 'yearly' },
+    { loc: `${baseUrl}/contact`, lastmod: today, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
+    { loc: `${baseUrl}/policies/refund-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
+    { loc: `${baseUrl}/policies/privacy-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
   ];
 
   for (const cat of publishedCategories) {
@@ -91,9 +143,8 @@ export function injectSeoIntoHtml(
     (p) => p.status === 'published' && (!p.category_id || publishedCategoryIds.has(p.category_id)),
   );
 
-  let title = 'Zebra Creation — Teacher Dresses & Subject-Inspired Prints USA';
-  let description =
-    'Shop expressive teacher-inspired dresses, subject-led prints, and occasionwear crafted for educators across the United States. USD checkout & fast US shipping.';
+  let title = HOME_SEO_TITLE;
+  let description = HOME_SEO_DESCRIPTION;
   let canonical = `${baseUrl}${pathname === '/' ? '/' : pathname}`;
   let ogImage = `${baseUrl}/media/hero_banner_1798357958610.webp`;
   let robots = 'index, follow';
@@ -134,7 +185,17 @@ export function injectSeoIntoHtml(
           ? 'https://schema.org/InStock'
           : 'https://schema.org/OutOfStock';
 
-      jsonLdBlocks.push({
+      const productReviews = (state.product_reviews ?? []).filter(
+        (r) => r.product_id === hydrated.id,
+      );
+      const avgRating =
+        productReviews.length > 0
+          ? Math.round(
+              (productReviews.reduce((acc, r) => acc + r.rating, 0) / productReviews.length) * 10,
+            ) / 10
+          : null;
+
+      const productSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
         '@type': 'Product',
         name: hydrated.title,
@@ -143,6 +204,7 @@ export function injectSeoIntoHtml(
         description: hydrated.description,
         brand: { '@type': 'Brand', name: 'Zebra Creation' },
         category: cat?.name ?? hydrated.subject,
+        url: canonical,
         offers: {
           '@type': 'Offer',
           url: canonical,
@@ -155,7 +217,32 @@ export function injectSeoIntoHtml(
             shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'US' },
           },
         },
-      });
+        hasVariant: hydrated.variants
+          .filter((v) => v.isActive)
+          .map((v) => ({
+            '@type': 'Product',
+            name: `${hydrated.title} - ${v.color} / ${v.size}`,
+            sku: v.sku,
+            offers: {
+              '@type': 'Offer',
+              priceCurrency: 'USD',
+              price: (v.salePrice ?? v.regularPrice).toFixed(2),
+              availability:
+                v.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+              url: canonical,
+            },
+          })),
+      };
+
+      if (avgRating !== null && productReviews.length > 0) {
+        productSchema.aggregateRating = {
+          '@type': 'AggregateRating',
+          ratingValue: avgRating,
+          reviewCount: productReviews.length,
+        };
+      }
+
+      jsonLdBlocks.push(productSchema);
 
       jsonLdBlocks.push({
         '@context': 'https://schema.org',
@@ -191,8 +278,9 @@ export function injectSeoIntoHtml(
   } else if (collectionMatch) {
     const slug = decodeURIComponent(collectionMatch[1]);
     if (slug === 'all') {
-      title = 'All Styles | Teacher Dresses & Occasionwear | Zebra Creation USA';
-      description = 'Browse the complete Zebra Creation US collection of subject-inspired teacher dresses, skirts, and occasionwear.';
+      title = 'All Styles | Teacher Dresses, Skirts & Occasionwear | Zebra Creation';
+      description =
+        'Shop all subject-themed teacher dresses, skirts, leggings, sweatshirts, and premium palazzo & evening dresses at Zebra Creation. Sizes XS–2XL with fast US shipping.';
       canonical = `${baseUrl}/collections/all`;
     } else {
       const dbCat = publishedCategories.find((c) => c.slug === slug);
@@ -228,6 +316,25 @@ export function injectSeoIntoHtml(
   } else {
     jsonLdBlocks.push({
       '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: state.store_settings.store_name || 'Zebra Creation',
+      url: baseUrl,
+      logo: `${baseUrl}/media/hero_banner_1798357958610.webp`,
+      sameAs: ['https://zebracreation.store/'],
+    });
+    jsonLdBlocks.push({
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: state.store_settings.store_name || 'Zebra Creation',
+      url: baseUrl,
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${baseUrl}/collections/all?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
+    });
+    jsonLdBlocks.push({
+      '@context': 'https://schema.org',
       '@type': 'OnlineStore',
       name: state.store_settings.store_name || 'Zebra Creation',
       url: baseUrl,
@@ -235,6 +342,19 @@ export function injectSeoIntoHtml(
       paymentAccepted: 'PayPal, Credit Card (Stripe), Payoneer',
       areaServed: { '@type': 'Country', name: 'United States' },
       description,
+      sameAs: ['https://zebracreation.store/'],
+    });
+    jsonLdBlocks.push({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: HOME_FAQ_SCHEMA.map((faq) => ({
+        '@type': 'Question',
+        name: faq.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: faq.answer,
+        },
+      })),
     });
   }
 

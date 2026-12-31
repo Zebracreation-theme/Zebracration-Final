@@ -128,15 +128,27 @@ function pathForView(view: AppView): string {
   }
 }
 
-function syncHeadSeo(title: string, description: string, canonicalPath: string) {
-  document.title = title;
-  let desc = document.querySelector('meta[name="description"]');
-  if (!desc) {
-    desc = document.createElement('meta');
-    desc.setAttribute('name', 'description');
-    document.head.appendChild(desc);
+function setMetaTag(attrName: 'name' | 'property', key: string, content: string) {
+  let tag = document.querySelector(`meta[${attrName}="${key}"]`);
+  if (!tag) {
+    tag = document.createElement('meta');
+    tag.setAttribute(attrName, key);
+    document.head.appendChild(tag);
   }
-  desc.setAttribute('content', description);
+  tag.setAttribute('content', content);
+}
+
+function syncHeadSeo(title: string, description: string, canonicalPath: string, noindex = false) {
+  const canonicalUrl = `${window.location.origin}${canonicalPath}`;
+  document.title = title;
+  setMetaTag('name', 'description', description);
+  setMetaTag('name', 'robots', noindex ? 'noindex, nofollow' : 'index, follow');
+  setMetaTag('property', 'og:title', title);
+  setMetaTag('property', 'og:description', description);
+  setMetaTag('property', 'og:url', canonicalUrl);
+  setMetaTag('property', 'og:type', canonicalPath.startsWith('/products/') ? 'product' : 'website');
+  setMetaTag('name', 'twitter:title', title);
+  setMetaTag('name', 'twitter:description', description);
 
   let canonical = document.querySelector('link[rel="canonical"]');
   if (!canonical) {
@@ -144,7 +156,7 @@ function syncHeadSeo(title: string, description: string, canonicalPath: string) 
     canonical.setAttribute('rel', 'canonical');
     document.head.appendChild(canonical);
   }
-  canonical.setAttribute('href', `${window.location.origin}${canonicalPath}`);
+  canonical.setAttribute('href', canonicalUrl);
 }
 
 export function App() {
@@ -589,7 +601,7 @@ export function App() {
       .filter((p): p is Product => Boolean(p));
   }, [activeProduct, products, recentlyViewedIds]);
 
-  // Keep browser tab <title>, description & canonical URL synchronized for SPA navigation
+  // Keep browser tab <title>, description, social cards & canonical URL synchronized for SPA navigation
   useEffect(() => {
     if (view.name === 'product' && activeProduct) {
       syncHeadSeo(
@@ -599,20 +611,34 @@ export function App() {
       );
     } else if (view.name === 'collection' && activeCollection) {
       syncHeadSeo(
-        activeCollection.seoTitle || `${activeCollection.title} | Zebra Creation USA`,
+        activeCollection.seoTitle || `${activeCollection.title} | Zebra Creation`,
         activeCollection.metaDescription || activeCollection.description,
         `/collections/${encodeURIComponent(activeCollection.handle)}`,
       );
     } else if (view.name === 'account') {
       syncHeadSeo(
-        'Orders & Account | Zebra Creation USA',
+        'Orders & Account | Zebra Creation',
         'View your order history and track real-time US fulfillment status.',
         '/account',
+        true,
+      );
+    } else if (view.name === 'checkout' || view.name === 'admin' || view.name === 'order-confirmation') {
+      syncHeadSeo(
+        'Zebra Creation — Secure Storefront',
+        'Secure Zebra Creation US storefront and order management.',
+        pathForView(view),
+        true,
+      );
+    } else if (view.name === 'contact') {
+      syncHeadSeo(
+        'Contact Information | Zebra Creation',
+        'Questions about custom print sizing, classroom orders, or US shipping? Contact Zebra Creation support.',
+        '/contact',
       );
     } else if (view.name === 'home') {
       syncHeadSeo(
-        'Zebra Creation — Wear Your Subject. Own Your Style.',
-        'Shop expressive teacher-inspired dresses, subject-led prints, and occasionwear crafted for educators across the United States.',
+        'Teacher Dresses, Skirts & Leggings | Zebra Creation',
+        'Shop retro-inspired teacher dresses, skater skirts, leggings & sweatshirts for Math, Science, English, Art & History teachers. Plus premium palazzo & evening dresses.',
         '/',
       );
     }
@@ -667,16 +693,16 @@ export function App() {
               <section className="zc-hero" aria-label="Featured campaign">
                 <img
                   src={EDITORIAL_MEDIA.heroBanner}
-                  alt="Zebra Creation teacher dress editorial campaign"
+                  alt="Zebra Creation retro teacher dresses, printed leggings and classroom apparel campaign"
                   className="zc-hero__img"
                 />
                 <div className="zc-hero__box">
                   <p className="zc-eyebrow">Zebra Creation</p>
-                  <h1 className="zc-heading zc-hero__title">Wear Your Subject. Own Your Style.</h1>
+                  <h1 className="zc-heading zc-hero__title">Retro Teacher Apparel, Wear What You Teach</h1>
                   <p className="zc-hero__text">
-                    Explore expressive teacher dresses, subject-inspired prints and everyday pieces
-                    shaped around the things you love to teach. From Math and Science to English,
-                    Art and History, find a style that feels like your own.
+                    Shop vintage-inspired teacher dresses, skater skirts, 4-way stretch leggings
+                    &amp; sweatshirts for Math, Science, English, Art &amp; History teachers — plus
+                    premium palazzo &amp; evening dresses in sizes XS–2XL.
                   </p>
                   <div className="zc-hero__actions">
                     <button
@@ -698,7 +724,7 @@ export function App() {
                   </div>
                   <p className="zc-hero__note">
                     MATH &nbsp;·&nbsp; SCIENCE &nbsp;·&nbsp; ENGLISH &nbsp;·&nbsp; ART &nbsp;·&nbsp;
-                    HISTORY
+                    HISTORY &nbsp;·&nbsp; XS–2XL
                   </p>
                 </div>
               </section>
@@ -707,14 +733,14 @@ export function App() {
             {/* 2. brand_intro */}
             <section className="zc-section zc-scheme-paper">
               <div className="zc-container zc-brand-intro">
-                <p className="zc-caption">The Zebra Creation Edit</p>
+                <p className="zc-caption">Wear What You Teach</p>
                 <h2 className="zc-heading zc-brand-intro__title">
-                  Style that speaks your subject.
+                  Wear Your Subject. Own Your Classroom.
                 </h2>
                 <p className="zc-brand-intro__text">
-                  Discover teacher-inspired clothing, from subject-led prints to expressive dresses
-                  and everyday styles. Explore collections shaped around the subjects and interests
-                  that make your classroom yours.
+                  Retro all-over print skater dresses for real teachers — Math, Science, English,
+                  Art, History, Geography &amp; Drama prints. Dye-sublimated colors that won’t crack
+                  or fade, with a comfortable A-line fit for a full teaching day in sizes XS–2XL.
                 </p>
               </div>
             </section>
@@ -724,10 +750,10 @@ export function App() {
               <div className="zc-container">
                 <div className="zc-section-head zc-section-head--center">
                   <p className="zc-eyebrow">Browse Categories</p>
-                  <h2 className="zc-heading zc-section-head__title">Explore the Zebra Edit</h2>
+                  <h2 className="zc-heading zc-section-head__title">Shop by Style</h2>
                   <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
-                    Signature classroom silhouettes and elevated everyday pieces designed for movement,
-                    comfort, and effortless confidence.
+                    Subject-themed teacher dresses, high-waisted skirts, printed classroom leggings,
+                    and back-to-school crewnecks in sizes XS–2XL.
                   </p>
                 </div>
                 <div className="zc-edit-grid">
@@ -766,10 +792,10 @@ export function App() {
                 <div className="zc-section-head">
                   <div>
                     <p className="zc-eyebrow">Featured Collection</p>
-                    <h2 className="zc-heading zc-section-head__title">Teacher Favorites</h2>
+                    <h2 className="zc-heading zc-section-head__title">Teachers’ Favorites</h2>
                     <p className="zc-section-head__desc">
-                      Discover subject-inspired dresses and expressive pieces for your everyday
-                      classroom wardrobe.
+                      Bestselling subject-themed teacher skater dresses, botanical classroom outfits,
+                      and teacher gift favorites.
                     </p>
                   </div>
                   <button
@@ -806,14 +832,14 @@ export function App() {
                   />
                 </div>
                 <div className="zc-split__content">
-                  <p className="zc-eyebrow">Everyday Expression</p>
+                  <p className="zc-eyebrow">Real Classroom Comfort</p>
                   <h2 className="zc-heading zc-split__title">
-                    A Point of View for Every School Day
+                    Built for Real Hours in Real Classrooms
                   </h2>
                   <p className="zc-split__text">
-                    Bring your interests into your everyday style. Explore expressive prints and
-                    silhouettes inspired by Math, Science, English, Art, History and more. Browse by
-                    subject to discover the collections that feel most like you.
+                    If you’re a Chemistry teacher, you should be able to wear Chemistry. If you teach
+                    literature or world history, your classroom wardrobe should celebrate it — soft,
+                    breathable fabrics with pockets across XS–2XL.
                   </p>
                   <button
                     type="button"
@@ -822,7 +848,7 @@ export function App() {
                       navigate({ name: 'collection', handle: 'skater-dresses-zebra-creation' })
                     }
                   >
-                    Find Your Subject
+                    Shop Teacher Skater Dresses
                   </button>
                 </div>
               </div>
@@ -833,10 +859,10 @@ export function App() {
               <div className="zc-container">
                 <div className="zc-section-head zc-section-head--center">
                   <p className="zc-eyebrow">Shop By Discipline</p>
-                  <h2 className="zc-heading zc-section-head__title">Find Your Subject</h2>
+                  <h2 className="zc-heading zc-section-head__title">Shop Teacher Clothing by Subject</h2>
                   <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
-                    Original prints crafted around the lessons, formulas, and stories you love to
-                    share every day.
+                    Subject-specific prints for Math, Science, English, Art &amp; History educators
+                    who want to wear what they teach.
                   </p>
                 </div>
                 <div className="zc-subject-grid">
@@ -873,7 +899,7 @@ export function App() {
                     className="zc-btn"
                     onClick={() => navigate({ name: 'collection', handle: 'all' })}
                   >
-                    Explore All Teacher Apparel
+                    Shop All Teacher Clothing
                   </button>
                 </div>
               </div>
@@ -885,18 +911,18 @@ export function App() {
                 <div className="zc-split__media">
                   <img
                     src={EDITORIAL_MEDIA.whyUs}
-                    alt="Printed botanical, geometric, and painterly fabrics styled with spectacles"
+                    alt="Printed botanical, geometric, and painterly classroom fabrics styled with spectacles"
                     loading="lazy"
                   />
                 </div>
                 <div className="zc-split__content zc-split__content--card">
-                  <p className="zc-eyebrow">About The Brand</p>
+                  <p className="zc-eyebrow">Why Zebra Creation</p>
                   <h2 className="zc-heading zc-split__title">
-                    A Little More Personality in Every Look
+                    Why Teachers Choose Zebra Creation
                   </h2>
                   <p className="zc-split__text">
-                    Zebra Creation brings together teacher-inspired clothing and expressive
-                    subject-led designs. Explore the{' '}
+                    Zebra Creation makes retro-inspired, vintage-style teacher clothing for women
+                    educators across the USA. Subject-specific prints for{' '}
                     <button
                       type="button"
                       className="zc-inline-link"
@@ -904,7 +930,7 @@ export function App() {
                         navigate({ name: 'collection', handle: 'math-teacher-clothing' })
                       }
                     >
-                      Math
+                      Math teachers
                     </button>
                     ,{' '}
                     <button
@@ -914,7 +940,7 @@ export function App() {
                         navigate({ name: 'collection', handle: 'science-teacher-clothing' })
                       }
                     >
-                      Science
+                      Science teachers
                     </button>
                     ,{' '}
                     <button
@@ -924,7 +950,7 @@ export function App() {
                         navigate({ name: 'collection', handle: 'english-teacher-clothing' })
                       }
                     >
-                      English
+                      English teachers
                     </button>
                     ,{' '}
                     <button
@@ -934,7 +960,7 @@ export function App() {
                         navigate({ name: 'collection', handle: 'art-teacher-clothing' })
                       }
                     >
-                      Art
+                      Art teachers
                     </button>{' '}
                     and{' '}
                     <button
@@ -944,18 +970,17 @@ export function App() {
                         navigate({ name: 'collection', handle: 'history-teacher-clothing' })
                       }
                     >
-                      History
-                    </button>{' '}
-                    collections, browse dresses and everyday styles, or discover the separate
-                    occasionwear edit. Find pieces that reflect what you love to teach and how you
-                    like to dress.
+                      History teachers
+                    </button>
+                    . Plus a growing premium dress collection — palazzo sets, chiffon co-ords and
+                    evening wear.
                   </p>
                   <button
                     type="button"
                     className="zc-btn"
                     onClick={() => navigate({ name: 'collection', handle: 'best-selling' })}
                   >
-                    Discover Zebra Creation
+                    Shop All Teacher Clothing
                   </button>
                 </div>
               </div>
@@ -966,11 +991,11 @@ export function App() {
               <div className="zc-container">
                 <div className="zc-section-head">
                   <div>
-                    <p className="zc-eyebrow">Premium Collection</p>
-                    <h2 className="zc-heading zc-section-head__title">The Occasion Edit</h2>
+                    <p className="zc-eyebrow">Occasionwear</p>
+                    <h2 className="zc-heading zc-section-head__title">Premium Dress Collection</h2>
                     <p className="zc-section-head__desc">
-                      Explore coordinated sets, palazzo styles and eveningwear from our premium
-                      collection.
+                      Explore celestial eveningwear, wide-leg palazzo co-ord sets, chiffon blouses,
+                      and formal evening dresses from our premium collection.
                     </p>
                   </div>
                   <button
@@ -978,7 +1003,7 @@ export function App() {
                     className="zc-btn zc-btn--outline zc-btn--sm"
                     onClick={() => navigate({ name: 'collection', handle: 'event-dress' })}
                   >
-                    View Occasion Edit
+                    View Premium Collection
                   </button>
                 </div>
                 <div className="zc-product-grid zc-product-grid--3">

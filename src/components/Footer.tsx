@@ -229,6 +229,14 @@ export function Footer({ onNavigate }: FooterProps) {
           <div className="zc-footer__policies">
             <span>Sizes XS–2XL</span>
             <span>USD ($) · Ships across the USA</span>
+            <a
+              href="https://zebracreation.store/"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ textDecoration: 'underline' }}
+            >
+              zebracreation.store
+            </a>
           </div>
         </div>
       </div>
