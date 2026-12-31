@@ -35,6 +35,16 @@ const NAV_ITEMS: { label: string; view: AppView; matchHandle?: string }[] = [
   { label: 'Contact', view: { name: 'contact' } },
 ];
 
+const PROMO_BANNER_STORAGE_KEY = 'zc_teacher_promo_dismissed_v1';
+
+function readPromoDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(PROMO_BANNER_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function Header({
   currentView,
   cartCount,
@@ -43,6 +53,19 @@ export function Header({
   onOpenCart,
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [promoDismissed, setPromoDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return readPromoDismissed();
+  });
+
+  const handleDismissPromo = () => {
+    setPromoDismissed(true);
+    try {
+      window.localStorage.setItem(PROMO_BANNER_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage errors (e.g., private browsing quotas)
+    }
+  };
 
   const isActive = (item: (typeof NAV_ITEMS)[number]) => {
     if (item.view.name === 'home' && currentView.name === 'home') return true;
@@ -59,7 +82,39 @@ export function Header({
 
   return (
     <>
-      <div className="zc-announcement">Find the print that feels like you.</div>
+      {!promoDismissed && (
+        <div
+          className="zc-announcement"
+          role="region"
+          aria-label="Seasonal US teacher discounts"
+        >
+          <div className="zc-announcement__content">
+            <span className="zc-announcement__title">Seasonal US Teacher Discounts</span>
+            <span className="zc-announcement__sep" aria-hidden="true">·</span>
+            <span className="zc-announcement__detail">
+              Special pricing on select classroom favorites
+            </span>
+            <span className="zc-announcement__sep zc-announcement__detail" aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="zc-announcement__link"
+              onClick={() =>
+                onNavigate({ name: 'collection', handle: 'skater-dresses-zebra-creation' })
+              }
+            >
+              Shop Teacher Styles
+            </button>
+          </div>
+          <button
+            type="button"
+            className="zc-announcement__close"
+            aria-label="Dismiss promotional banner"
+            onClick={handleDismissPromo}
+          >
+            <X size={15} strokeWidth={2} />
+          </button>
+        </div>
+      )}
 
       <header className="zc-header">
         <div className="zc-container zc-header__inner">
