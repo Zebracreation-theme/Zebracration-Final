@@ -129,9 +129,10 @@ export const storefrontApi = {
       currency: string;
       paymentMethod: string;
       createdAt: string;
-    }>(
-      `/api/orders/lookup?orderNumber=${encodeURIComponent(orderNumber)}&email=${encodeURIComponent(email)}`,
-    ),
+    }>('/api/orders/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ orderNumber, email }),
+    }),
 };
 
 export const adminApi = {
