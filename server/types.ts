@@ -63,7 +63,18 @@ export interface DbInventory {
   id: string;
   variant_id: string;
   quantity_available: number;
+  quantity_reserved: number;
   low_stock_threshold: number;
+  updated_at: string;
+}
+
+export interface DbOrderInventoryReservation {
+  order_id: string;
+  variant_id: string;
+  quantity: number;
+  status: 'active' | 'consumed' | 'released' | 'expired';
+  expires_at: string;
+  created_at: string;
   updated_at: string;
 }
 
@@ -206,4 +217,5 @@ export interface LocalStoreState {
   store_settings: DbStoreSettings;
   newsletter_subscribers: DbNewsletterSubscriber[];
   contact_messages: DbContactMessage[];
+  order_inventory_reservations: DbOrderInventoryReservation[];
 }
