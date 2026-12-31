@@ -124,7 +124,7 @@ export const storefrontApi = {
     }>('/api/checkout/create-order', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    }, false, true),
   capturePayPalOrder: (orderId: string, paypalOrderId: string) =>
     apiFetch<{ ok: boolean; orderNumber?: string; transactionId?: string }>(
       '/api/payments/paypal/capture',
