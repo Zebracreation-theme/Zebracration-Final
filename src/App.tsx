@@ -264,8 +264,18 @@ export function App() {
       return;
     }
 
-    const orderNumber = pending.orderNumber;
-    const email = pending.email.toLowerCase();
+    // Freeze the validated session payload before async callbacks. This avoids
+    // TypeScript losing the JSON payload's narrowing inside nested closures.
+    const checkout = pending as {
+      orderId?: unknown;
+      orderNumber: string;
+      email: string;
+      paymentMethod?: unknown;
+      paypalOrderId?: unknown;
+      sessionId?: unknown;
+    };
+    const orderNumber = checkout.orderNumber;
+    const email = checkout.email.toLowerCase();
     let active = true;
     let timer: number | undefined;
 
@@ -286,7 +296,7 @@ export function App() {
       setPaypalCaptureKey(null);
       setPaypalCaptureState({
         status: 'success',
-        message: `${String(pending?.paymentMethod || 'Online').toUpperCase()} payment verified. Your order is confirmed.`,
+        message: `${String(checkout.paymentMethod || 'Online').toUpperCase()} payment verified. Your order is confirmed.`,
       });
     };
 
@@ -298,17 +308,17 @@ export function App() {
 
     if (paypalOrderId) {
       if (
-        pending.paymentMethod !== 'paypal' ||
-        typeof pending.orderId !== 'string' ||
-        (typeof pending.paypalOrderId === 'string' && pending.paypalOrderId !== paypalOrderId)
+        checkout.paymentMethod !== 'paypal' ||
+        typeof checkout.orderId !== 'string' ||
+        (typeof checkout.paypalOrderId === 'string' && checkout.paypalOrderId !== paypalOrderId)
       ) {
         finishFailed('The PayPal return does not match this checkout session. Do not pay again; contact support with your order number.');
         return;
       }
-      const captureKey = `${pending.orderId}:${paypalOrderId}`;
+      const captureKey = `${checkout.orderId}:${paypalOrderId}`;
       setPaypalCaptureKey(captureKey);
       setPaypalCaptureState({ status: 'capturing', message: 'Confirming your PayPal payment securely…' });
-      capturePayPalOrderOnce(pending.orderId, paypalOrderId)
+      capturePayPalOrderOnce(checkout.orderId, paypalOrderId)
         .then((result) => {
           if (!result.ok) throw new Error('PayPal has not confirmed this payment yet.');
           finishPaid();
@@ -346,7 +356,7 @@ export function App() {
           if (attempt >= 6) {
             setPaypalCaptureState({
               status: 'pending',
-              message: 'Your payment is still awaiting provider confirmation. Do not pay again. Your cart is محفوظ; refresh this page later or check your order email.',
+              message: 'Your payment is still awaiting provider confirmation. Do not pay again. Your cart has been kept; refresh this page later or check your order email.',
             });
             return;
           }
