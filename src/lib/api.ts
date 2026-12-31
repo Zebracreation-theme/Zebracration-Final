@@ -70,6 +70,16 @@ export function getCustomerToken(): string | null {
   return customerToken;
 }
 
+// Keep the legacy API bearer-token slot synchronized with Supabase's persisted
+// session (including refreshed access tokens), without storing admin credentials.
+supabaseBrowser.auth.onAuthStateChange((event, session) => {
+  if (session?.access_token) {
+    setCustomerToken(session.access_token);
+  } else if (event === 'SIGNED_OUT') {
+    setCustomerToken(null);
+  }
+});
+
 async function apiFetch<T>(
   url: string,
   options: RequestInit = {},
