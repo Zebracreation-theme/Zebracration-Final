@@ -148,3 +148,78 @@ REVOKE ALL ON FUNCTION public.record_payment_reconciliation_case(TEXT, TEXT, TEX
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.record_payment_reconciliation_case(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, TEXT, TEXT, JSONB)
   TO service_role;
+
+
+CREATE OR REPLACE FUNCTION public.resolve_payment_reconciliation_case(
+  p_case_id TEXT,
+  p_status TEXT,
+  p_resolution_notes TEXT,
+  p_resolved_by UUID DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_case public.payment_reconciliation_cases;
+BEGIN
+  IF NULLIF(btrim(COALESCE(p_case_id, '')), '') IS NULL
+     OR NULLIF(btrim(COALESCE(p_resolution_notes, '')), '') IS NULL
+     OR char_length(btrim(p_resolution_notes)) < 3 THEN
+    RAISE EXCEPTION 'Case ID and resolution notes are required';
+  END IF;
+  IF p_status NOT IN ('resolved_fulfilled', 'refund_required', 'refunded', 'dismissed') THEN
+    RAISE EXCEPTION 'Invalid reconciliation resolution';
+  END IF;
+
+  SELECT * INTO v_case
+  FROM public.payment_reconciliation_cases
+  WHERE id = p_case_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('status', 'not_found');
+  END IF;
+  IF v_case.status <> 'needs_review' THEN
+    RETURN jsonb_build_object('status', 'already_resolved', 'case', to_jsonb(v_case));
+  END IF;
+
+  UPDATE public.payment_reconciliation_cases
+  SET status = p_status,
+      resolution_notes = btrim(p_resolution_notes),
+      resolved_by = p_resolved_by,
+      resolved_at = NOW(),
+      updated_at = NOW()
+  WHERE id = p_case_id
+  RETURNING * INTO v_case;
+
+  IF p_status = 'resolved_fulfilled' THEN
+    UPDATE public.orders
+    SET payment_status = 'paid',
+        order_status = 'Processing',
+        updated_at = NOW()
+    WHERE id = v_case.order_id
+      AND payment_status <> 'refunded';
+  ELSIF p_status = 'refunded' THEN
+    UPDATE public.orders
+    SET payment_status = 'refunded',
+        order_status = 'Refunded',
+        updated_at = NOW()
+    WHERE id = v_case.order_id;
+  ELSIF p_status = 'refund_required' THEN
+    UPDATE public.orders
+    SET payment_status = 'authorized',
+        order_status = 'Pending',
+        updated_at = NOW()
+    WHERE id = v_case.order_id
+      AND payment_status NOT IN ('paid', 'refunded');
+  END IF;
+
+  RETURN jsonb_build_object('status', 'resolved', 'case', to_jsonb(v_case));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.resolve_payment_reconciliation_case(TEXT, TEXT, TEXT, UUID)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_payment_reconciliation_case(TEXT, TEXT, TEXT, UUID)
+  TO service_role;
