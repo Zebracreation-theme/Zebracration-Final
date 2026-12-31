@@ -1514,6 +1514,55 @@ async function startServer() {
     }
   });
 
+  // Admin-only product image upload. The public bucket serves files; all writes remain server-authorized.
+  app.post('/api/admin/product-media', requireAdmin, async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Product media uploads require Supabase Storage.' });
+      return;
+    }
+    const parsed = z.object({
+      fileName: z.string().trim().min(1).max(120),
+      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+      data: z.string().min(16).max(1_900_000),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Choose a JPEG, PNG, or WebP image under 1.4 MB.' });
+      return;
+    }
+    try {
+      const bytes = Buffer.from(parsed.data.data, 'base64');
+      if (bytes.length === 0 || bytes.length > 1_400_000) {
+        res.status(413).json({ error: 'Product images must be smaller than 1.4 MB.' });
+        return;
+      }
+      const isJpeg = parsed.data.contentType === 'image/jpeg' &&
+        bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      const isPng = parsed.data.contentType === 'image/png' &&
+        bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isWebp = parsed.data.contentType === 'image/webp' &&
+        bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+      if (!isJpeg && !isPng && !isWebp) {
+        res.status(400).json({ error: 'The uploaded file content does not match its image type.' });
+        return;
+      }
+      const extension = parsed.data.contentType === 'image/jpeg' ? 'jpg'
+        : parsed.data.contentType === 'image/png' ? 'png' : 'webp';
+      const objectPath = `uploads/${new Date().getUTCFullYear()}/${randomBytes(16).toString('hex')}.${extension}`;
+      const sb = getSupabaseAdmin()!;
+      const { error } = await sb.storage.from('product-media').upload(objectPath, bytes, {
+        contentType: parsed.data.contentType,
+        cacheControl: '31536000',
+        upsert: false,
+      });
+      if (error) throw error;
+      const { data } = sb.storage.from('product-media').getPublicUrl(objectPath);
+      res.status(201).json({ url: data.publicUrl, path: objectPath });
+    } catch (err) {
+      console.error('Product media upload failed:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to upload product image.' });
+    }
+  });
+
   // Admin Products CRUD
   app.get('/api/admin/products', requireAdmin, async (_req, res) => {
     const state = await readStore();
