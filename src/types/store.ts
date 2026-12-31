@@ -31,6 +31,7 @@ export interface ProductVariant {
   salePrice: number | null;
   isActive: boolean;
   stock: number;
+  reserved: number;
   lowStockThreshold: number;
 }
 
@@ -234,6 +235,31 @@ export interface AdminOverview {
     stripeConfigured: boolean;
     payoneerConfigured: boolean;
   };
+}
+
+export type PaymentReconciliationStatus =
+  | 'needs_review'
+  | 'resolved_fulfilled'
+  | 'refund_required'
+  | 'refunded'
+  | 'dismissed';
+
+export interface PaymentReconciliationCase {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  provider: PaymentMethod;
+  providerOrderId: string | null;
+  providerTransactionId: string | null;
+  eventType: string;
+  amount: number;
+  currency: 'USD';
+  reason: string;
+  status: PaymentReconciliationStatus;
+  resolutionNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
 }
 
 export interface CollectionMeta {

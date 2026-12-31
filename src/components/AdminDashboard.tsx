@@ -28,6 +28,8 @@ import type {
   Product,
   ProductStatus,
   StoreSettings,
+  PaymentReconciliationCase,
+  PaymentReconciliationStatus,
 } from '../types/store';
 
 interface AdminDashboardProps {
@@ -35,7 +37,7 @@ interface AdminDashboardProps {
   onCatalogChanged: () => void;
 }
 
-type AdminTab = 'overview' | 'products' | 'categories' | 'inventory' | 'discounts' | 'orders' | 'settings';
+type AdminTab = 'overview' | 'products' | 'categories' | 'inventory' | 'discounts' | 'orders' | 'payments' | 'settings';
 
 interface VariantDraft {
   id?: string;
@@ -78,6 +80,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [discounts, setDiscounts] = useState<DiscountRule[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [paymentCases, setPaymentCases] = useState<PaymentReconciliationCase[]>([]);
+  const [resolutionDrafts, setResolutionDrafts] = useState<Record<string, { status: Exclude<PaymentReconciliationStatus, 'needs_review'>; notes: string }>>({});
   const [settings, setSettings] = useState<StoreSettings | null>(null);
 
   // Product editor state
@@ -160,15 +164,55 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     window.setTimeout(() => setBanner(null), 5000);
   };
 
+  const handleProductMediaUpload = async (file: File) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'] as const;
+    if (!allowedTypes.includes(file.type as typeof allowedTypes[number])) {
+      flash('error', 'Choose a JPEG, PNG, or WebP image.');
+      return;
+    }
+    if (file.size > 1_400_000) {
+      flash('error', 'Product images must be smaller than 1.4 MB.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const base64 = result.includes(',') ? result.slice(result.indexOf(',') + 1) : '';
+          if (!base64) reject(new Error('Unable to read the selected image.'));
+          else resolve(base64);
+        };
+        reader.onerror = () => reject(new Error('Unable to read the selected image.'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await adminApi.uploadProductMedia({
+        fileName: file.name,
+        contentType: file.type as 'image/jpeg' | 'image/png' | 'image/webp',
+        data,
+      });
+      setPGalleryText((current) => [uploaded.url, ...current.split(/\\r?\\n/).map((url) => url.trim()).filter(Boolean)]
+        .filter((url, index, all) => all.indexOf(url) === index)
+        .join('\\n'));
+      flash('ok', 'Product image uploaded and added to the gallery.');
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to upload product image.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const loadAll = async () => {
     setBusy(true);
     try {
-      const [ov, pr, ca, di, or, st] = await Promise.all([
+      const [ov, pr, ca, di, or, pc, st] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getProducts(),
         adminApi.getCategories(),
         adminApi.getDiscounts(),
         adminApi.getOrders(),
+        adminApi.getPaymentReconciliations(),
         adminApi.getSettings(),
       ]);
       setOverview(ov);
@@ -176,6 +220,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setCategories(ca.categories);
       setDiscounts(di.discounts);
       setOrders(or.orders);
+      setPaymentCases(pc.cases);
       setSettings(st.settings);
 
       const drafts: Record<string, { qty: string; threshold: string }> = {};
@@ -501,10 +546,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const handleSaveStock = async (variantId: string) => {
     const draft = invDrafts[variantId];
     if (!draft) return;
+    const variant = products.flatMap((product) => product.variants).find((item) => item.id === variantId);
+    const reserved = Number(variant?.reserved ?? 0);
+    const desiredAvailable = Math.max(0, Number(draft.qty) || 0);
     try {
+      // The editor controls sellable stock; keep active reservations on top of it.
       await adminApi.updateInventory(
         variantId,
-        Math.max(0, Number(draft.qty) || 0),
+        desiredAvailable + reserved,
         Math.max(0, Number(draft.threshold) || 5),
       );
       flash('ok', 'Inventory updated.');
@@ -703,6 +752,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               ['inventory', 'Inventory', AlertTriangle],
               ['discounts', `Discounts (${discounts.length})`, Percent],
               ['orders', `Orders (${orders.length})`, ShoppingBag],
+              ['payments', `Payment Reviews (${paymentCases.filter((item) => item.status === 'needs_review').length})`, AlertTriangle],
               ['settings', 'Settings', Settings],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -919,6 +969,21 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   <div className="zc-field">
                     <label className="zc-label">Primary Image ALT Text</label>
                     <input className="zc-input" value={pImageAlt} onChange={(e) => setPImageAlt(e.target.value)} />
+                  </div>
+                  <div className="zc-field zc-field--full">
+                    <label className="zc-label">Upload Product Image (JPEG, PNG, WebP · max 1.4 MB)</label>
+                    <input
+                      className="zc-input"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={busy}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void handleProductMediaUpload(file);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                    <small style={{ color: 'var(--zc-muted)' }}>Uploads securely to Supabase Storage and inserts the public URL into the gallery below.</small>
                   </div>
                   <div className="zc-field zc-field--full">
                     <label className="zc-label">Image Gallery URLs (one per line — first is primary)</label>
@@ -1219,6 +1284,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
             <h2 className="zc-heading" style={{ fontSize: '1.45rem', marginBottom: 14 }}>
               Live Variant Inventory
             </h2>
+            <p className="zc-track-note" style={{ marginBottom: 12 }}>
+              Available quantity excludes units currently held by active checkouts. Edits change physical on-hand stock and preserve those reservations.
+            </p>
             <div className="zc-table-wrap">
               <table className="zc-table">
                 <thead>
@@ -1226,7 +1294,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <th>Product</th>
                     <th>Variant</th>
                     <th>SKU</th>
-                    <th>Quantity</th>
+                    <th>Available</th>
+                    <th>Reserved</th>
                     <th>Low Threshold</th>
                     <th>Save</th>
                   </tr>
@@ -1258,6 +1327,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               }
                             />
                           </td>
+                          <td className="zc-tabular">{v.reserved ?? 0}</td>
                           <td>
                             <input
                               type="number"
@@ -1514,6 +1584,94 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* PAYMENT RECONCILIATION */}
+        {tab === 'payments' && (
+          <div className="zc-card-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+              <div>
+                <h2 className="zc-heading" style={{ fontSize: '1.4rem', marginBottom: 6 }}>Payment Reconciliation</h2>
+                <p style={{ color: 'var(--zc-muted)', margin: 0 }}>Provider-confirmed payments that need an inventory or fulfillment decision.</p>
+              </div>
+              <button type="button" className="zc-btn zc-btn--secondary" onClick={() => void loadAll()}>
+                <RefreshCw size={15} /> Refresh queue
+              </button>
+            </div>
+            {paymentCases.length === 0 ? (
+              <p style={{ color: 'var(--zc-muted)', marginTop: 20 }}>No payment reconciliation cases recorded.</p>
+            ) : (
+              <div className="zc-table-wrap" style={{ marginTop: 18 }}>
+                <table className="zc-table">
+                  <thead>
+                    <tr><th>Order</th><th>Provider</th><th>Amount</th><th>Reason</th><th>Status</th></tr>
+                  </thead>
+                  <tbody>
+                    {paymentCases.map((item) => (
+                      <tr key={item.id}>
+                        <td><strong>{item.orderNumber}</strong><br /><small>{new Date(item.createdAt).toLocaleString()}</small></td>
+                        <td>{item.provider.toUpperCase()}<br /><small>{item.providerTransactionId || item.providerOrderId || 'Provider reference unavailable'}</small></td>
+                        <td>{formatUsd(item.amount)}</td>
+                        <td style={{ minWidth: 220, whiteSpace: 'normal' }}>{item.reason}</td>
+                        <td>
+                          <span className="zc-status-pill">{item.status.replaceAll('_', ' ')}</span>
+                          {item.status === 'needs_review' ? (
+                            <div style={{ minWidth: 220, marginTop: 10, display: 'grid', gap: 8 }}>
+                              <select
+                                className="zc-input"
+                                value={resolutionDrafts[item.id]?.status || 'refund_required'}
+                                onChange={(e) => setResolutionDrafts((current) => ({
+                                  ...current,
+                                  [item.id]: { status: e.target.value as Exclude<PaymentReconciliationStatus, 'needs_review'>, notes: current[item.id]?.notes || '' },
+                                }))}
+                              >
+                                <option value="resolved_fulfilled">Fulfilled / stock reconciled</option>
+                                <option value="refund_required">Refund required</option>
+                                <option value="refunded">Refund completed</option>
+                                <option value="dismissed">Dismissed after verification</option>
+                              </select>
+                              <input
+                                className="zc-input"
+                                placeholder="Resolution notes (required)"
+                                value={resolutionDrafts[item.id]?.notes || ''}
+                                onChange={(e) => setResolutionDrafts((current) => ({
+                                  ...current,
+                                  [item.id]: { status: current[item.id]?.status || 'refund_required', notes: e.target.value },
+                                }))}
+                              />
+                              <button
+                                type="button"
+                                className="zc-btn"
+                                disabled={(resolutionDrafts[item.id]?.notes || '').trim().length < 3}
+                                onClick={async () => {
+                                  const draft = resolutionDrafts[item.id];
+                                  if (!draft || draft.notes.trim().length < 3) return;
+                                  setBusy(true);
+                                  try {
+                                    await adminApi.resolvePaymentReconciliation(item.id, draft.status, draft.notes.trim());
+                                    flash('ok', 'Payment reconciliation case updated.');
+                                    await loadAll();
+                                  } catch (err) {
+                                    flash('error', err instanceof Error ? err.message : 'Unable to update payment case.');
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Save resolution
+                              </button>
+                            </div>
+                          ) : item.resolutionNotes ? (
+                            <small style={{ display: 'block', marginTop: 6, whiteSpace: 'normal' }}>{item.resolutionNotes}</small>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
