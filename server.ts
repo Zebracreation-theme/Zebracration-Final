@@ -1660,6 +1660,38 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/customer/google', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({
+        error: 'Google sign-in is not available right now. Please try again shortly.',
+      });
+      return;
+    }
+    try {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/login`;
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data, error } = await sbAuth.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true,
+        },
+      });
+      if (error || !data?.url || !/^https?:\/\//i.test(data.url) || !isSafeUrl(data.url)) {
+        res.status(400).json({
+          error: error?.message || 'Google sign-in is not enabled yet.',
+        });
+        return;
+      }
+      res.json({ url: data.url });
+    } catch (err) {
+      console.error('Customer Google OAuth error:', err);
+      res.status(500).json({ error: 'Unable to start Google sign-in right now.' });
+    }
+  });
+
   app.post('/api/auth/customer/magic-link', authLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({

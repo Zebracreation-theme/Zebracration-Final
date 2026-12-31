@@ -435,49 +435,45 @@ export function CustomerAccountView({
     }
   };
 
+  const [googleBusy, setGoogleBusy] = useState(false);
+
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setAuthInfo(null);
+    setGoogleBusy(true);
+    try {
+      const res = await customerApi.googleLogin();
+      if (!res.url || !/^https?:\/\//i.test(res.url)) {
+        throw new Error('Unable to start Google sign-in.');
+      }
+      window.location.assign(res.url);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to start Google sign-in.');
+      setGoogleBusy(false);
+    }
+  };
+
   const showResetForm = authMode === 'reset';
   const showSignedInAccount = Boolean(customerUser && !showResetForm);
 
   const authHeading =
     authMode === 'signup'
-      ? 'Create Your Account'
-      : authMode === 'magic-link'
-        ? 'Sign In with Email Code'
-        : authMode === 'forgot'
-          ? 'Reset Your Password'
-          : authMode === 'reset'
-            ? 'Set a New Password'
-            : 'Welcome Back';
-
-  const authSubtitle =
-    authMode === 'signup'
-      ? 'Create your Zebra Creation account with your email address to save orders and track US fulfillment.'
-      : authMode === 'magic-link'
-        ? 'Receive a one-time sign-in link and 6-digit verification code directly in your inbox—no password needed.'
-        : authMode === 'forgot'
-          ? 'Enter your account email and we will send you a secure link to choose a new password.'
-          : authMode === 'reset'
-            ? 'Enter and confirm your new password below. Use at least 8 characters.'
-            : 'Sign in with your email and password to view saved orders and manage your Zebra Creation account.';
+      ? 'Create Account'
+      : authMode === 'forgot'
+        ? 'Reset Password'
+        : authMode === 'reset'
+          ? 'New Password'
+          : 'Sign In';
 
   return (
     <section className="zc-section zc-scheme-paper">
       <div className="zc-container" style={{ maxWidth: 1120 }}>
-        <div className="zc-account-head">
-          <div>
-            <p className="zc-eyebrow">
-              {showSignedInAccount ? 'Customer Account' : 'Email Account Access'}
-            </p>
-            <h1 className="zc-heading zc-account-title">
-              {showSignedInAccount ? 'Orders & Live Tracking' : 'Sign In & Order Tracking'}
-            </h1>
-            <p className="zc-account-desc">
-              {showSignedInAccount
-                ? 'View your account details, check real-time fulfillment status, and open itemized US delivery receipts.'
-                : 'Sign in with Supabase Email Auth for saved order history, or look up any guest order instantly.'}
-            </p>
-          </div>
-          {customerUser && (
+        {showSignedInAccount && (
+          <div className="zc-account-head">
+            <div>
+              <p className="zc-eyebrow">Customer Account</p>
+              <h1 className="zc-heading zc-account-title">Orders &amp; Live Tracking</h1>
+            </div>
             <button
               type="button"
               className="zc-btn zc-btn--outline zc-btn--sm"
@@ -486,11 +482,11 @@ export function CustomerAccountView({
               <LogOut size={15} />
               <span>Sign Out</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="zc-account-grid">
-          {/* Primary Column: Auth Forms OR Signed-In Account */}
+          {/* Primary Column: Simple Email + Google Login OR Signed-In Account */}
           <div className="zc-card-panel">
             {showSignedInAccount && customerUser ? (
               <>
@@ -615,12 +611,8 @@ export function CustomerAccountView({
                 {!supabaseConfigured ? (
                   <div className="zc-account-empty">
                     <ShieldCheck size={28} strokeWidth={1.5} style={{ color: 'var(--zc-primary)' }} />
-                    <h3>You are signed in with Email Auth</h3>
-                    <p>
-                      To load persistent saved order history here, connect your Supabase database
-                      service key in the server environment. You can still track any order right now
-                      using Track an Order.
-                    </p>
+                    <h3>You are signed in</h3>
+                    <p>Order history is available once store database sync is active.</p>
                   </div>
                 ) : ordersLoading && orders.length === 0 ? (
                   <p className="zc-track-note" style={{ padding: '24px 0' }}>
@@ -688,59 +680,8 @@ export function CustomerAccountView({
                 )}
               </>
             ) : (
-              <>
-                <div className="zc-auth-header">
-                  <h2 className="zc-heading" style={{ fontSize: '1.65rem' }}>
-                    {authHeading}
-                  </h2>
-                  <p className="zc-track-note" style={{ marginTop: 6 }}>
-                    {authSubtitle}
-                  </p>
-                </div>
-
-                {authMode !== 'forgot' && authMode !== 'reset' && (
-                  <div className="zc-auth-tabs" role="tablist" aria-label="Email sign-in options">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={authMode === 'login'}
-                      className={`zc-auth-tab ${authMode === 'login' ? 'zc-auth-tab--active' : ''}`}
-                      onClick={() => switchMode('login')}
-                    >
-                      Sign In
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={authMode === 'signup'}
-                      className={`zc-auth-tab ${authMode === 'signup' ? 'zc-auth-tab--active' : ''}`}
-                      onClick={() => switchMode('signup')}
-                    >
-                      Create Account
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={authMode === 'magic-link'}
-                      className={`zc-auth-tab ${authMode === 'magic-link' ? 'zc-auth-tab--active' : ''}`}
-                      onClick={() => switchMode('magic-link')}
-                    >
-                      Email Code
-                    </button>
-                  </div>
-                )}
-
-                {!supabaseAuthConfigured && (
-                  <div className="zc-auth-note" role="note">
-                    <ShieldCheck size={16} strokeWidth={1.8} aria-hidden="true" />
-                    <span>
-                      <strong>Supabase keys needed:</strong> Add <code>SUPABASE_URL</code> and{' '}
-                      <code>SUPABASE_ANON_KEY</code> (or <code>SUPABASE_SERVICE_ROLE_KEY</code>) to
-                      your environment secrets to activate live email login, signup, magic links,
-                      and password resets.
-                    </span>
-                  </div>
-                )}
+              <div className="zc-simple-auth">
+                <h1 className="zc-heading zc-simple-auth__title">{authHeading}</h1>
 
                 {authError && (
                   <div className="zc-alert zc-alert--error" role="alert">
@@ -755,14 +696,14 @@ export function CustomerAccountView({
 
                 {needsVerificationEmail && authMode === 'login' && (
                   <div className="zc-auth-verify-box">
-                    <span>Didn&apos;t receive the confirmation email for {needsVerificationEmail}?</span>
+                    <span>Email not verified yet.</span>
                     <button
                       type="button"
                       className="zc-auth-link-btn"
                       disabled={resendLoading}
                       onClick={() => void handleResendVerification(needsVerificationEmail)}
                     >
-                      {resendLoading ? 'Sending...' : 'Resend verification email'}
+                      {resendLoading ? 'Sending...' : 'Resend email'}
                     </button>
                   </div>
                 )}
@@ -789,7 +730,7 @@ export function CustomerAccountView({
                   {authMode !== 'reset' && (
                     <div className="zc-field">
                       <label htmlFor="zc-cust-email" className="zc-label">
-                        Email Address
+                        Email
                       </label>
                       <input
                         id="zc-cust-email"
@@ -798,30 +739,8 @@ export function CustomerAccountView({
                         autoComplete="email"
                         className="zc-input"
                         placeholder="you@example.com"
-                        disabled={authMode === 'magic-link' && magicLinkSent}
                         value={authEmail}
                         onChange={(e) => setAuthEmail(e.target.value)}
-                      />
-                    </div>
-                  )}
-
-                  {authMode === 'magic-link' && magicLinkSent && (
-                    <div className="zc-field">
-                      <label htmlFor="zc-cust-otp" className="zc-label">
-                        6-Digit Verification Code
-                      </label>
-                      <input
-                        id="zc-cust-otp"
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]{6,8}"
-                        maxLength={8}
-                        required
-                        autoComplete="one-time-code"
-                        className="zc-input zc-otp-input"
-                        placeholder="000000"
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
                       />
                     </div>
                   )}
@@ -852,9 +771,7 @@ export function CustomerAccountView({
                             authMode === 'login' ? 'current-password' : 'new-password'
                           }
                           className="zc-input zc-pw-input"
-                          placeholder={
-                            authMode === 'login' ? 'Enter your password' : 'At least 8 characters'
-                          }
+                          placeholder={authMode === 'login' ? 'Password' : 'At least 8 characters'}
                           value={authPassword}
                           onChange={(e) => setAuthPassword(e.target.value)}
                         />
@@ -874,7 +791,7 @@ export function CustomerAccountView({
                   {authMode === 'reset' && (
                     <div className="zc-field">
                       <label htmlFor="zc-cust-confirm-password" className="zc-label">
-                        Confirm New Password
+                        Confirm Password
                       </label>
                       <div className="zc-pw-wrap">
                         <input
@@ -884,7 +801,7 @@ export function CustomerAccountView({
                           minLength={8}
                           autoComplete="new-password"
                           className="zc-input zc-pw-input"
-                          placeholder="Re-enter your new password"
+                          placeholder="Confirm password"
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
                         />
@@ -904,51 +821,84 @@ export function CustomerAccountView({
                   <button
                     type="submit"
                     className="zc-btn zc-btn--full"
-                    disabled={authSubmitting || (authMode === 'forgot' && recoveryCooldownSeconds > 0)}
+                    disabled={
+                      authSubmitting ||
+                      googleBusy ||
+                      (authMode === 'forgot' && recoveryCooldownSeconds > 0)
+                    }
                   >
-                    {authMode === 'magic-link' ? (
-                      <Mail size={16} aria-hidden="true" />
-                    ) : authMode === 'forgot' || authMode === 'reset' ? (
+                    {authMode === 'forgot' || authMode === 'reset' ? (
                       <KeyRound size={16} aria-hidden="true" />
-                    ) : null}
+                    ) : (
+                      <Mail size={16} aria-hidden="true" />
+                    )}
                     <span>
                       {authSubmitting
                         ? 'Please wait...'
                         : authMode === 'signup'
                           ? 'Create Account'
-                          : authMode === 'magic-link'
-                            ? magicLinkSent
-                              ? 'Verify Code & Sign In'
-                              : 'Send Sign-In Link & Code'
-                            : authMode === 'forgot'
-                              ? 'Send Reset Link'
-                              : authMode === 'reset'
-                                ? 'Update Password'
-                                : 'Sign In with Email'}
+                          : authMode === 'forgot'
+                            ? 'Send Reset Link'
+                            : authMode === 'reset'
+                              ? 'Update Password'
+                              : 'Continue with Email'}
                     </span>
                   </button>
+
                   {authMode === 'forgot' && recoveryCooldownSeconds > 0 && (
                     <p className="zc-auth-info" role="status" aria-live="polite">
-                      You can request another reset email in {recoveryCooldownSeconds} second{recoveryCooldownSeconds === 1 ? '' : 's'}.
+                      Retry in {recoveryCooldownSeconds}s.
                     </p>
                   )}
                 </form>
 
-                <div className="zc-auth-links">
-                  {authMode === 'magic-link' && magicLinkSent && (
+                {(authMode === 'login' || authMode === 'signup') && (
+                  <>
+                    <div className="zc-auth-divider" aria-hidden="true">
+                      <span>or</span>
+                    </div>
+
                     <button
                       type="button"
-                      className="zc-auth-link-btn"
-                      onClick={() => {
-                        setMagicLinkSent(false);
-                        setOtpCode('');
-                        setAuthInfo(null);
-                      }}
+                      className="zc-google-btn"
+                      disabled={googleBusy || authSubmitting}
+                      onClick={() => void handleGoogleSignIn()}
                     >
-                      Use a different email address
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        focusable="false"
+                      >
+                        <path
+                          fill="#4285F4"
+                          d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                        />
+                      </svg>
+                      <span>{googleBusy ? 'Connecting...' : 'Continue with Google'}</span>
                     </button>
-                  )}
+                  </>
+                )}
 
+                <div className="zc-auth-trust">
+                  <ShieldCheck size={15} strokeWidth={1.9} aria-hidden="true" />
+                  <span>Trusted, encrypted &amp; secure login.</span>
+                </div>
+
+                <div className="zc-auth-links zc-auth-links--center">
                   {authMode === 'forgot' || authMode === 'reset' ? (
                     <button
                       type="button"
@@ -959,41 +909,24 @@ export function CustomerAccountView({
                       <span>Back to Sign In</span>
                     </button>
                   ) : authMode === 'login' ? (
-                    <span>
-                      New to Zebra Creation?{' '}
-                      <button
-                        type="button"
-                        className="zc-auth-link-btn"
-                        onClick={() => switchMode('signup')}
-                      >
-                        Create an account
-                      </button>
-                    </span>
-                  ) : authMode === 'signup' ? (
-                    <span>
-                      Already have an account?{' '}
-                      <button
-                        type="button"
-                        className="zc-auth-link-btn"
-                        onClick={() => switchMode('login')}
-                      >
-                        Sign in instead
-                      </button>
-                    </span>
+                    <button
+                      type="button"
+                      className="zc-auth-link-btn"
+                      onClick={() => switchMode('signup')}
+                    >
+                      Create account
+                    </button>
                   ) : (
-                    <span>
-                      Prefer using a password?{' '}
-                      <button
-                        type="button"
-                        className="zc-auth-link-btn"
-                        onClick={() => switchMode('login')}
-                      >
-                        Sign in with password
-                      </button>
-                    </span>
+                    <button
+                      type="button"
+                      className="zc-auth-link-btn"
+                      onClick={() => switchMode('login')}
+                    >
+                      Sign in
+                    </button>
                   )}
                 </div>
-              </>
+              </div>
             )}
           </div>
 

@@ -242,6 +242,10 @@ export const customerApi = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  googleLogin: () =>
+    apiFetch<{ url: string }>('/api/auth/customer/google', {
+      method: 'POST',
+    }),
   sendMagicLink: (email: string) =>
     apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/magic-link', {
       method: 'POST',
