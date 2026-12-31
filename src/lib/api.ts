@@ -214,7 +214,7 @@ export const adminApi = {
       true,
     ),
   updateInventory: (variantId: string, quantity: number, lowStockThreshold?: number) =>
-    apiFetch<{ ok: boolean; quantity: number }>(
+    apiFetch<{ ok: boolean; quantity: number; reserved: number; onHand: number }>(
       `/api/admin/inventory/${encodeURIComponent(variantId)}`,
       { method: 'PATCH', body: JSON.stringify({ quantity, lowStockThreshold }) },
       true,
