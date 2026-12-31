@@ -325,12 +325,21 @@ export function buildServerQuote(
     mergedQty.set(item.variantId, (mergedQty.get(item.variantId) ?? 0) + qty);
   }
 
+  const publishedCategoryIds = new Set(
+    state.categories.filter((c) => c.status === 'published').map((c) => c.id),
+  );
+
   for (const [variantId, qty] of mergedQty.entries()) {
     const variant = state.product_variants.find((v) => v.id === variantId && v.is_active);
     if (!variant) {
       return { quote: null, error: 'One or more selected items are no longer available.' };
     }
-    const product = state.products.find((p) => p.id === variant.product_id && p.status === 'published');
+    const product = state.products.find(
+      (p) =>
+        p.id === variant.product_id &&
+        p.status === 'published' &&
+        (!p.category_id || publishedCategoryIds.has(p.category_id)),
+    );
     if (!product) {
       return { quote: null, error: 'One or more products are currently unavailable.' };
     }

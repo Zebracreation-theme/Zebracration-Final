@@ -211,6 +211,8 @@ export async function readStore(): Promise<LocalStoreState> {
       adminsRes,
       newsletterRes,
       contactRes,
+      reviewsRes,
+      promosRes,
     ] = await Promise.all([
       sb.from('categories').select('*').order('sort_order', { ascending: true }),
       sb.from('products').select('*').order('created_at', { ascending: false }),
@@ -226,6 +228,12 @@ export async function readStore(): Promise<LocalStoreState> {
       sb.from('admins').select('*'),
       sb.from('newsletter_subscribers').select('*').order('created_at', { ascending: false }),
       sb.from('contact_messages').select('*').order('created_at', { ascending: false }),
+      sb
+        .from('product_reviews')
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .order('created_at', { ascending: false })
+        .limit(500),
+      sb.from('promo_codes').select('*').order('created_at', { ascending: false }),
     ]);
 
     // Strict error checking — never silently fall back to empty arrays or seed data on DB failures
@@ -243,6 +251,12 @@ export async function readStore(): Promise<LocalStoreState> {
     assertNoDbError('admins', adminsRes.error);
     assertNoDbError('newsletter_subscribers', newsletterRes.error);
     assertNoDbError('contact_messages', contactRes.error);
+    if (reviewsRes.error && reviewsRes.error.code !== '42P01' && reviewsRes.error.code !== 'PGRST205') {
+      assertNoDbError('product_reviews', reviewsRes.error);
+    }
+    if (promosRes.error && promosRes.error.code !== '42P01' && promosRes.error.code !== 'PGRST205') {
+      assertNoDbError('promo_codes', promosRes.error);
+    }
 
     return {
       admins: (adminsRes.data ?? []) as DbAdmin[],
@@ -273,11 +287,29 @@ export async function readStore(): Promise<LocalStoreState> {
         : { ...DEFAULT_STORE_SETTINGS },
       newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
       contact_messages: (contactRes.data ?? []) as DbContactMessage[],
-      product_reviews: [],
-      promo_codes: [],
+      product_reviews: ((reviewsRes.error ? [] : reviewsRes.data ?? []) as DbProductReview[]).map((r) => ({
+        ...r,
+        rating: Number(r.rating),
+        verified_purchase: Boolean(r.verified_purchase),
+      })),
+      promo_codes: ((promosRes.error ? [] : promosRes.data ?? []) as DbPromoCode[]).map(normalizePromoCode),
     };
   }
   return ensureLocalState();
+}
+
+export async function hasActiveAdminWithPassword(): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('admins')
+      .select('id, is_active, password_hash')
+      .eq('is_active', true);
+    assertNoDbError('admins (setup status)', error);
+    return (data ?? []).some((a) => Boolean((a as { password_hash?: string | null }).password_hash));
+  }
+  const state = await ensureLocalState();
+  return state.admins.some((a) => a.is_active && Boolean(a.password_hash));
 }
 
 export async function saveAdminRecord(admin: DbAdmin): Promise<void> {
@@ -661,6 +693,14 @@ export async function finalizePaidOrder(params: {
           tx.provider.trim().toLowerCase() === normalizedProvider &&
           tx.provider_transaction_id === normalizedTxId),
     );
+    if (duplicate && duplicate.order_id !== order.id) {
+      return {
+        status: 'reference_mismatch',
+        alreadyProcessed: false,
+        order,
+        errorReason: 'Payment transaction is already associated with a different order.',
+      };
+    }
     if (duplicate || order.payment_status === 'paid') {
       return { status: 'already_processed', alreadyProcessed: true, order };
     }
@@ -874,12 +914,12 @@ export async function findOrderWithItemsByNumber(
   orderNumber: string,
 ): Promise<{ order: DbOrder; items: DbOrderItem[]; supportEmail: string } | null> {
   const normalized = orderNumber.trim().toUpperCase();
-  if (!normalized) return null;
+  if (!normalized || !/^[A-Z0-9-]+$/.test(normalized)) return null;
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
     const [orderRes, settingsRes] = await Promise.all([
-      sb.from('orders').select('*').ilike('order_number', normalized).maybeSingle(),
+      sb.from('orders').select('*').eq('order_number', normalized).maybeSingle(),
       sb.from('store_settings').select('support_email').eq('id', 'default').maybeSingle(),
     ]);
     assertNoDbError('orders (lookup by number)', orderRes.error);
@@ -920,12 +960,30 @@ export async function findPublishedProductById(productId: string): Promise<DbPro
       .eq('status', 'published')
       .maybeSingle();
     assertNoDbError('products (lookup by id)', error);
-    return data ? normalizeProduct(data as DbProduct) : null;
+    if (!data) return null;
+    const product = normalizeProduct(data as DbProduct);
+    if (product.category_id) {
+      const { data: catData, error: catErr } = await sb
+        .from('categories')
+        .select('id, status')
+        .eq('id', product.category_id)
+        .maybeSingle();
+      assertNoDbError('categories (product publish check)', catErr);
+      if (!catData || (catData as { status?: string }).status !== 'published') {
+        return null;
+      }
+    }
+    return product;
   }
 
   const state = await ensureLocalState();
   const match = state.products.find((p) => p.id === cleanId && p.status === 'published');
-  return match ? normalizeProduct(match) : null;
+  if (!match) return null;
+  if (match.category_id) {
+    const cat = state.categories.find((c) => c.id === match.category_id && c.status === 'published');
+    if (!cat) return null;
+  }
+  return normalizeProduct(match);
 }
 
 export async function getProductReviews(productId: string): Promise<DbProductReview[]> {
@@ -1163,23 +1221,29 @@ export async function incrementPromoCodeUse(code: string): Promise<void> {
   if (!normalized) return;
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb
-      .from('promo_codes')
-      .select('id, uses_count')
-      .ilike('code', normalized)
-      .maybeSingle();
-    if (error || !data) return;
-    const row = data as { id: string; uses_count: number };
-    await sb
-      .from('promo_codes')
-      .update({ uses_count: Number(row.uses_count ?? 0) + 1, updated_at: new Date().toISOString() })
-      .eq('id', row.id);
+    const { error: rpcError } = await sb.rpc('increment_promo_code_use', { p_code: normalized });
+    if (!rpcError) return;
+    // Fallback strictly when the atomic RPC migration has not yet been applied
+    if (rpcError.code === 'PGRST202' || rpcError.code === '42883') {
+      const { data, error } = await sb
+        .from('promo_codes')
+        .select('id, uses_count, max_uses')
+        .eq('code', normalized)
+        .maybeSingle();
+      if (error || !data) return;
+      const row = data as { id: string; uses_count: number; max_uses: number | null };
+      if (row.max_uses !== null && Number(row.uses_count ?? 0) >= Number(row.max_uses)) return;
+      await sb
+        .from('promo_codes')
+        .update({ uses_count: Number(row.uses_count ?? 0) + 1, updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
     return;
   }
   await withStoreLock((state) => {
     if (!Array.isArray(state.promo_codes)) return;
     const matched = state.promo_codes.find((p) => p.code.toUpperCase() === normalized);
-    if (matched) {
+    if (matched && (matched.max_uses === null || matched.uses_count < matched.max_uses)) {
       matched.uses_count = Number(matched.uses_count ?? 0) + 1;
       matched.updated_at = new Date().toISOString();
     }

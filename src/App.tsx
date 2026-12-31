@@ -180,6 +180,11 @@ export function App() {
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(100);
+  const [confirmState, setConfirmState] = useState<{
+    status: 'idle' | 'verifying' | 'paid' | 'error';
+    message: string | null;
+    transactionId: string | null;
+  }>({ status: 'idle', message: null, transactionId: null });
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
     try {
@@ -251,6 +256,77 @@ export function App() {
       // ignore storage quota errors
     }
   }, [cart]);
+
+  useEffect(() => {
+    if (view.name !== 'order-confirmation') {
+      setConfirmState({ status: 'idle', message: null, transactionId: null });
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const orderParam = (params.get('order') || view.orderNumber || '').trim();
+    const paypalToken = (params.get('token') || '').trim();
+    const stripeSessionId = (params.get('session_id') || '').trim();
+
+    if (paypalToken && orderParam) {
+      let active = true;
+      setConfirmState({ status: 'verifying', message: 'Confirming your PayPal payment...', transactionId: null });
+      storefrontApi
+        .capturePayPalOrder({ orderNumber: orderParam, paypalOrderId: paypalToken })
+        .then((res) => {
+          if (!active) return;
+          setCart([]);
+          loadCatalog();
+          setConfirmState({
+            status: 'paid',
+            message: 'Your PayPal payment is confirmed and your items are reserved for fulfillment.',
+            transactionId: res.transactionId ?? null,
+          });
+        })
+        .catch((err) => {
+          if (!active) return;
+          setConfirmState({
+            status: 'error',
+            message: err instanceof Error ? err.message : 'Unable to confirm PayPal payment.',
+            transactionId: null,
+          });
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    if (stripeSessionId && orderParam) {
+      let active = true;
+      setConfirmState({ status: 'verifying', message: 'Confirming your Stripe payment...', transactionId: null });
+      storefrontApi
+        .verifyStripeSession({ orderNumber: orderParam, sessionId: stripeSessionId })
+        .then((res) => {
+          if (!active) return;
+          setCart([]);
+          loadCatalog();
+          setConfirmState({
+            status: 'paid',
+            message: 'Your card payment is verified and your order is confirmed.',
+            transactionId: res.transactionId ?? null,
+          });
+        })
+        .catch((err) => {
+          if (!active) return;
+          setConfirmState({
+            status: 'error',
+            message: err instanceof Error ? err.message : 'Unable to verify Stripe payment status.',
+            transactionId: null,
+          });
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    if (orderParam) {
+      setCart([]);
+    }
+  }, [view, loadCatalog]);
 
   const navigate = useCallback((next: AppView) => {
     setView(next);
@@ -1429,12 +1505,25 @@ export function App() {
               <CheckCircle2 size={46} style={{ color: 'var(--zc-primary)', margin: '0 auto 14px' }} />
               <p className="zc-eyebrow">Order Confirmation</p>
               <h1 className="zc-heading" style={{ fontSize: '2.4rem', marginTop: 10 }}>
-                Thank You for Your Order
+                {confirmState.status === 'paid'
+                  ? 'Payment Confirmed — Thank You!'
+                  : 'Thank You for Your Order'}
               </h1>
               <p style={{ color: 'var(--zc-muted)', marginTop: 14 }}>
-                Reference number: <strong>{view.orderNumber || 'Confirmed'}</strong>. Your order
-                has been recorded in our system and is awaiting payment verification/fulfillment.
+                Reference number: <strong>{view.orderNumber || 'Confirmed'}</strong>.{' '}
+                {confirmState.message ||
+                  'Your order has been recorded in our system and is awaiting payment verification/fulfillment.'}
               </p>
+              {confirmState.transactionId && (
+                <p style={{ color: 'var(--zc-muted)', marginTop: 8, fontSize: '0.88rem' }}>
+                  Transaction ID: <strong>{confirmState.transactionId}</strong>
+                </p>
+              )}
+              {confirmState.status === 'error' && (
+                <div className="zc-alert zc-alert--error" style={{ marginTop: 16, textAlign: 'left' }}>
+                  {confirmState.message}
+                </div>
+              )}
               <div
                 style={{
                   marginTop: 26,

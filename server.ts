@@ -27,6 +27,7 @@ import {
   getPromoCodes,
   getStorageMode,
   getSupabaseAdmin,
+  hasActiveAdminWithPassword,
   hasVerifiedPurchaseForProduct,
   incrementPromoCodeUse,
   isSupabaseConfigured,
@@ -62,6 +63,7 @@ import {
   isStripeConfigured,
   verifyPayoneerWebhookSignature,
   verifyPayPalWebhookSignature,
+  verifyStripeCheckoutSession,
   verifyStripeWebhookEvent,
 } from './server/payments.ts';
 import {
@@ -70,6 +72,7 @@ import {
   isSafeUrl,
   isSearchCrawler,
   safeCompareStrings,
+  sanitizeOriginParts,
   sanitizeSlug,
   signSessionToken,
   verifyPassword,
@@ -115,7 +118,7 @@ async function startServer() {
     express.json({
       limit: '2mb',
       verify: (req: express.Request, _res, buf) => {
-        if (req.originalUrl.startsWith('/api/webhooks/')) {
+        if (req.originalUrl.split('?')[0].toLowerCase().startsWith('/api/webhooks/')) {
           req.rawBody = Buffer.from(buf);
         }
       },
@@ -127,6 +130,12 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // Never cache authentication or admin responses in intermediaries/browsers
+  app.use(['/api/auth', '/api/admin'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
@@ -257,9 +266,21 @@ async function startServer() {
     if (configured && /^https?:\/\//i.test(configured)) {
       return configured.replace(/\/+$/, '');
     }
-    const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol || 'http';
-    const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.headers.host || `localhost:${PORT}`;
-    return `${proto}://${host}`;
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    return sanitizeOriginParts(proto, host, PORT);
+  }
+
+  async function consumeOrderPromoIfNewlyPaid(
+    result: Awaited<ReturnType<typeof finalizePaidOrder>>,
+  ): Promise<void> {
+    if (result.status !== 'paid' || result.alreadyProcessed || !result.order?.notes) {
+      return;
+    }
+    const match = result.order.notes.match(/\[Promo Code:\s*([A-Z0-9_-]{3,32})\b/);
+    if (match?.[1]) {
+      await incrementPromoCodeUse(match[1]);
+    }
   }
 
   // ---------------- SEO Routes (Never geo-blocked) ----------------
@@ -572,6 +593,8 @@ async function startServer() {
       // 128 bits of cryptographically secure entropy prevents predictable order-number enumeration.
       const orderNumber = `ZC-${new Date().getFullYear().toString().slice(-2)}-${randomBytes(16).toString('hex').toUpperCase()}`;
 
+      const cleanCustomerNotes = notes.replace(/\[Promo Code:[^\]]*\]/gi, '').trim();
+
       const dbOrder: DbOrder = {
         id: orderId,
         order_number: orderNumber,
@@ -597,8 +620,8 @@ async function startServer() {
         payment_reference_id: null,
         tracking_number: null,
         notes: quote.appliedPromoCode
-          ? `${notes ? `${notes}\n` : ''}[Promo Code: ${quote.appliedPromoCode} (−$${(quote.promoDiscountAmount ?? 0).toFixed(2)})]`
-          : notes,
+          ? `${cleanCustomerNotes ? `${cleanCustomerNotes}\n` : ''}[Promo Code: ${quote.appliedPromoCode} (−$${(quote.promoDiscountAmount ?? 0).toFixed(2)})]`
+          : cleanCustomerNotes,
         created_at: now,
         updated_at: now,
       };
@@ -633,60 +656,65 @@ async function startServer() {
         items: dbItems,
       });
 
-      if (quote.appliedPromoCode) {
-        await incrementPromoCodeUse(quote.appliedPromoCode);
-      }
-
       const origin = resolveAppOrigin(req);
       const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(savedOrder.order_number)}`;
       const cancelUrl = `${origin}/checkout?cancelled=1`;
 
-      if (paymentMethod === 'paypal') {
-        const pp = await createPayPalOrder(savedOrder, confirmationUrl, cancelUrl);
-        await updateOrderRecord(savedOrder.id, { payment_reference_id: pp.paypalOrderId });
+      try {
+        if (paymentMethod === 'paypal') {
+          const pp = await createPayPalOrder(savedOrder, confirmationUrl, cancelUrl);
+          await updateOrderRecord(savedOrder.id, { payment_reference_id: pp.paypalOrderId });
+          res.status(201).json({
+            orderId: savedOrder.id,
+            orderNumber: savedOrder.order_number,
+            totalAmount: savedOrder.total_amount,
+            paymentMethod: 'paypal',
+            providerConfigured: true,
+            paypalOrderId: pp.paypalOrderId,
+            redirectUrl: pp.approvalUrl,
+            mode: getPayPalMode(),
+          });
+          return;
+        }
+
+        if (paymentMethod === 'stripe') {
+          const stripeSuccessUrl = `${confirmationUrl}&provider=stripe&session_id={CHECKOUT_SESSION_ID}`;
+          const session = await createStripeCheckoutSession(savedOrder, stripeSuccessUrl, cancelUrl);
+          await updateOrderRecord(savedOrder.id, { payment_reference_id: session.sessionId });
+          res.status(201).json({
+            orderId: savedOrder.id,
+            orderNumber: savedOrder.order_number,
+            totalAmount: savedOrder.total_amount,
+            paymentMethod: 'stripe',
+            providerConfigured: true,
+            sessionId: session.sessionId,
+            redirectUrl: session.url,
+          });
+          return;
+        }
+
+        const pn = await createPayoneerCheckoutSession(
+          savedOrder,
+          confirmationUrl,
+          cancelUrl,
+          `${origin}/api/webhooks/payoneer`,
+        );
+        await updateOrderRecord(savedOrder.id, { payment_reference_id: pn.longId });
         res.status(201).json({
           orderId: savedOrder.id,
           orderNumber: savedOrder.order_number,
           totalAmount: savedOrder.total_amount,
-          paymentMethod: 'paypal',
+          paymentMethod: 'payoneer',
           providerConfigured: true,
-          paypalOrderId: pp.paypalOrderId,
-          redirectUrl: pp.approvalUrl,
-          mode: getPayPalMode(),
+          redirectUrl: pn.redirectUrl,
         });
-        return;
+      } catch (providerErr) {
+        await updateOrderRecord(savedOrder.id, {
+          payment_status: 'failed',
+          order_status: 'Cancelled',
+        }).catch(() => undefined);
+        throw providerErr;
       }
-
-      if (paymentMethod === 'stripe') {
-        const session = await createStripeCheckoutSession(savedOrder, confirmationUrl, cancelUrl);
-        await updateOrderRecord(savedOrder.id, { payment_reference_id: session.sessionId });
-        res.status(201).json({
-          orderId: savedOrder.id,
-          orderNumber: savedOrder.order_number,
-          totalAmount: savedOrder.total_amount,
-          paymentMethod: 'stripe',
-          providerConfigured: true,
-          sessionId: session.sessionId,
-          redirectUrl: session.url,
-        });
-        return;
-      }
-
-      const pn = await createPayoneerCheckoutSession(
-        savedOrder,
-        confirmationUrl,
-        cancelUrl,
-        `${origin}/api/webhooks/payoneer`,
-      );
-      await updateOrderRecord(savedOrder.id, { payment_reference_id: pn.longId });
-      res.status(201).json({
-        orderId: savedOrder.id,
-        orderNumber: savedOrder.order_number,
-        totalAmount: savedOrder.total_amount,
-        paymentMethod: 'payoneer',
-        providerConfigured: true,
-        redirectUrl: pn.redirectUrl,
-      });
     } catch (err) {
       console.error('Checkout creation error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to start payment session.' });
@@ -695,10 +723,15 @@ async function startServer() {
 
   // Server-side PayPal capture endpoint (strictly validates order reference, provider, currency & amount)
   app.post('/api/payments/paypal/capture', checkoutLimiter, async (req, res) => {
-    const schema = z.object({
-      orderId: z.string().min(1).max(160),
-      paypalOrderId: z.string().min(1).max(160),
-    });
+    const schema = z
+      .object({
+        orderId: z.string().trim().min(1).max(160).optional(),
+        orderNumber: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9-]+$/).optional(),
+        paypalOrderId: z.string().trim().min(1).max(160),
+      })
+      .refine((v) => Boolean(v.orderId || v.orderNumber), {
+        message: 'Order reference is required.',
+      });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid PayPal capture request.' });
@@ -710,7 +743,11 @@ async function startServer() {
     }
     try {
       const state = await readStore();
-      const order = state.orders.find((o) => o.id === parsed.data.orderId);
+      const order = state.orders.find((o) =>
+        parsed.data.orderId
+          ? o.id === parsed.data.orderId
+          : o.order_number.toUpperCase() === parsed.data.orderNumber!.toUpperCase(),
+      );
       if (!order) {
         res.status(404).json({ error: 'Order not found.' });
         return;
@@ -774,6 +811,8 @@ async function startServer() {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
+      await consumeOrderPromoIfNewlyPaid(result);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
         alreadyProcessed: result.alreadyProcessed,
@@ -783,6 +822,97 @@ async function startServer() {
     } catch (err) {
       console.error('PayPal capture error:', err);
       res.status(500).json({ error: 'PayPal capture verification failed.' });
+    }
+  });
+
+  // Server-side Stripe Checkout return verification (idempotent alongside webhook)
+  app.post('/api/payments/stripe/verify', checkoutLimiter, async (req, res) => {
+    const schema = z.object({
+      orderNumber: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9-]+$/),
+      sessionId: z.string().trim().min(1).max(200),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid Stripe verification request.' });
+      return;
+    }
+    if (!isStripeConfigured()) {
+      res.status(503).json({ error: 'Stripe credentials are not configured.' });
+      return;
+    }
+    try {
+      const found = await findOrderWithItemsByNumber(parsed.data.orderNumber);
+      if (!found) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      const order = found.order;
+      if (order.payment_method !== 'stripe') {
+        res.status(400).json({ error: 'This order is not configured for Stripe payment.' });
+        return;
+      }
+      if (order.payment_status === 'paid') {
+        res.json({
+          ok: true,
+          alreadyProcessed: true,
+          orderNumber: order.order_number,
+          transactionId: order.payment_reference_id,
+        });
+        return;
+      }
+      if (!order.payment_reference_id || order.payment_reference_id !== parsed.data.sessionId) {
+        res.status(400).json({ error: 'Stripe session does not match this order.' });
+        return;
+      }
+
+      const session = await verifyStripeCheckoutSession(parsed.data.sessionId);
+      if (session.paymentStatus !== 'paid') {
+        res.status(400).json({ error: 'Stripe payment has not completed yet.' });
+        return;
+      }
+      if (!session.orderId || session.orderId !== order.id) {
+        res.status(400).json({ error: 'Stripe metadata order reference mismatch.' });
+        return;
+      }
+      if (session.currency !== 'USD' || !isExactUsdAmount(session.amountTotal, order.total_amount)) {
+        res.status(400).json({ error: 'Stripe payment amount mismatch.' });
+        return;
+      }
+
+      const result = await finalizePaidOrder({
+        orderId: order.id,
+        provider: 'stripe',
+        providerOrderId: session.sessionId,
+        providerTransactionId: session.paymentIntentId ?? session.sessionId,
+        idempotencyKey: `stripe-verify:${session.sessionId}`,
+        eventType: 'checkout.session.completed',
+        amount: session.amountTotal,
+        currency: session.currency,
+        rawPayload: session,
+      });
+      if (result.insufficientStock) {
+        res.status(409).json({ error: result.insufficientStock });
+        return;
+      }
+      if (result.errorReason) {
+        res.status(400).json({ error: result.errorReason });
+        return;
+      }
+      if (!result.order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      await consumeOrderPromoIfNewlyPaid(result);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        alreadyProcessed: result.alreadyProcessed,
+        orderNumber: result.order.order_number,
+        transactionId: session.paymentIntentId ?? session.sessionId,
+      });
+    } catch (err) {
+      console.error('Stripe verify error:', err);
+      res.status(500).json({ error: 'Unable to verify Stripe payment right now.' });
     }
   });
 
@@ -830,6 +960,8 @@ async function startServer() {
           });
           if (result.errorReason) {
             console.warn('PayPal webhook rejected mismatch:', result.errorReason);
+          } else {
+            await consumeOrderPromoIfNewlyPaid(result);
           }
           res.json({ received: true, status: result.status });
           return;
@@ -888,6 +1020,8 @@ async function startServer() {
           });
           if (result.errorReason) {
             console.warn('Stripe webhook rejected mismatch:', result.errorReason);
+          } else {
+            await consumeOrderPromoIfNewlyPaid(result);
           }
           res.json({ received: true, status: result.status });
           return;
@@ -934,6 +1068,8 @@ async function startServer() {
         });
         if (result.errorReason) {
           console.warn('Payoneer webhook rejected mismatch:', result.errorReason);
+        } else {
+          await consumeOrderPromoIfNewlyPaid(result);
         }
         res.json({ received: true, status: result.status });
         return;
@@ -947,7 +1083,7 @@ async function startServer() {
 
   // Public Order Status Lookup — require both the unpredictable order number and matching customer email.
   const lookupOrderSchema = z.object({
-    orderNumber: z.string().trim().min(1).max(80),
+    orderNumber: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9-]+$/, 'Invalid order number format.'),
     email: z.string().trim().email().max(180),
   });
 
@@ -1153,8 +1289,8 @@ async function startServer() {
   app.get('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
     const orderNumber = String(req.query.orderNumber ?? '').trim().toUpperCase();
     const email = String(req.query.email ?? '').trim().toLowerCase();
-    if (!orderNumber || !email) {
-      res.status(400).json({ error: 'Both order number and email address are required.' });
+    if (!orderNumber || !email || !/^[A-Z0-9-]+$/.test(orderNumber)) {
+      res.status(400).json({ error: 'Valid order number and email address are required.' });
       return;
     }
     try {
@@ -1494,9 +1630,8 @@ async function startServer() {
 
   app.get('/api/auth/status', async (_req, res) => {
     try {
-      const state = await readStore();
       const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
-      const hasClaimedAdmin = state.admins.some((a) => a.is_active && Boolean(a.password_hash));
+      const hasClaimedAdmin = isSupabaseConfigured() ? false : await hasActiveAdminWithPassword();
       res.json({
         needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseConfigured(),
         supabaseConfigured: isSupabaseConfigured(),
@@ -1582,33 +1717,51 @@ async function startServer() {
       return;
     }
 
-    // 2. Supabase Auth sign-in when configured
+    // 2. Supabase Auth sign-in when configured (matches requireAdmin allowlist & verification rules)
     if (isSupabaseConfigured()) {
       const sbAuth = createSupabaseAuthClient()!;
       const sbAdmin = getSupabaseAdmin()!;
       const { data, error } = await sbAuth.auth.signInWithPassword({ email, password });
-      if (!error && data.session && data.user?.email) {
-        const { data: adminRow, error: adminErr } = await sbAdmin
+      if (error || !data.session || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid admin email or password.' });
+        return;
+      }
+      const emailVerified = Boolean(data.user.email_confirmed_at);
+      const { data: adminByUid, error: uidErr } = await sbAdmin
+        .from('admins')
+        .select('id, email, full_name, is_active')
+        .eq('user_id', data.user.id)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (uidErr) {
+        console.error('Admin allowlist check error (user_id):', uidErr.message);
+        res.status(500).json({ error: 'Unable to verify administrator access.' });
+        return;
+      }
+      let adminRow = adminByUid;
+      if (!adminRow && data.user.email && emailVerified) {
+        const { data: adminByEmail, error: emailErr } = await sbAdmin
           .from('admins')
           .select('id, email, full_name, is_active')
           .eq('email', data.user.email.toLowerCase())
           .eq('is_active', true)
           .maybeSingle();
-        if (adminErr) {
-          console.error('Admin allowlist check error:', adminErr.message);
+        if (emailErr) {
+          console.error('Admin allowlist check error (email):', emailErr.message);
           res.status(500).json({ error: 'Unable to verify administrator access.' });
           return;
         }
-        if (!adminRow) {
-          res.status(403).json({ error: 'This account does not have administrator access.' });
-          return;
-        }
-        res.json({
-          token: data.session.access_token,
-          admin: { email: adminRow.email, name: adminRow.full_name },
-        });
+        adminRow = adminByEmail;
+      }
+      if (!adminRow) {
+        res.status(403).json({ error: 'This account does not have verified administrator access.' });
         return;
       }
+      res.json({
+        token: data.session.access_token,
+        admin: { email: adminRow.email, name: adminRow.full_name },
+      });
+      return;
     }
 
     // 3. Local claimed scrypt-hashed admin record
@@ -2395,6 +2548,16 @@ async function startServer() {
       updated_at: new Date().toISOString(),
     });
     res.json({ ok: true, settings: saved });
+  });
+
+  // Return JSON (never HTML) for unexpected errors inside /api routes
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error('Unhandled API error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
   });
 
   // ---------------- Frontend Serving + SSR SEO Injection ----------------

@@ -141,12 +141,24 @@ export const storefrontApi = {
       },
       'customer',
     ),
-  capturePayPalOrder: (orderId: string, paypalOrderId: string) =>
-    apiFetch<{ ok: boolean; orderNumber?: string; transactionId?: string }>(
+  capturePayPalOrder: (payload: {
+    orderId?: string;
+    orderNumber?: string;
+    paypalOrderId: string;
+  }) =>
+    apiFetch<{ ok: boolean; alreadyProcessed?: boolean; orderNumber?: string; transactionId?: string }>(
       '/api/payments/paypal/capture',
       {
         method: 'POST',
-        body: JSON.stringify({ orderId, paypalOrderId }),
+        body: JSON.stringify(payload),
+      },
+    ),
+  verifyStripeSession: (payload: { orderNumber: string; sessionId: string }) =>
+    apiFetch<{ ok: boolean; alreadyProcessed?: boolean; orderNumber?: string; transactionId?: string }>(
+      '/api/payments/stripe/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
     ),
   lookupOrder: (orderNumber: string, email: string) =>

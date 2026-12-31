@@ -340,6 +340,33 @@ export async function createStripeCheckoutSession(
   return { sessionId: session.id, url: session.url };
 }
 
+export async function verifyStripeCheckoutSession(sessionId: string): Promise<{
+  sessionId: string;
+  paymentStatus: string | null;
+  paymentIntentId: string | null;
+  orderId: string | null;
+  amountTotal: number;
+  currency: string;
+}> {
+  const stripe = getStripe();
+  if (!stripe) {
+    throw new Error('Stripe credentials are not configured on the server.');
+  }
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  const paymentIntentId =
+    typeof session.payment_intent === 'string'
+      ? session.payment_intent
+      : session.payment_intent?.id ?? null;
+  return {
+    sessionId: session.id,
+    paymentStatus: session.payment_status ?? null,
+    paymentIntentId,
+    orderId: session.metadata?.orderId?.trim() || null,
+    amountTotal: typeof session.amount_total === 'number' ? session.amount_total / 100 : 0,
+    currency: String(session.currency ?? '').toUpperCase(),
+  };
+}
+
 export function verifyStripeWebhookEvent(rawBody: Buffer, signature: string | undefined): Stripe.Event | null {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
   const sig = signature?.trim();

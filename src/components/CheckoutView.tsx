@@ -12,6 +12,27 @@ interface CheckoutViewProps {
   onClearCart: () => void;
 }
 
+function isAllowedPaymentRedirect(urlString: string): boolean {
+  try {
+    const parsed = new URL(urlString, window.location.origin);
+    if (parsed.origin === window.location.origin) return true;
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'paypal.com' ||
+      host.endsWith('.paypal.com') ||
+      host === 'stripe.com' ||
+      host.endsWith('.stripe.com') ||
+      host === 'oscato.com' ||
+      host.endsWith('.oscato.com') ||
+      host === 'payoneer.com' ||
+      host.endsWith('.payoneer.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function CheckoutView({
   cart,
   onBack,
@@ -33,7 +54,15 @@ export function CheckoutView({
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromoQuery, setAppliedPromoQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('cancelled') === '1') {
+        return 'Your payment was cancelled before completion. Your shopping bag items have been preserved.';
+      }
+    }
+    return null;
+  });
   const [pendingInfo, setPendingInfo] = useState<{
     orderNumber: string;
     message: string;
@@ -100,7 +129,9 @@ export function CheckoutView({
       });
 
       if (result.redirectUrl) {
-        onClearCart();
+        if (!isAllowedPaymentRedirect(result.redirectUrl)) {
+          throw new Error('Received an invalid payment redirect URL from the server.');
+        }
         window.location.assign(result.redirectUrl);
         return;
       }

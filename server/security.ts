@@ -68,12 +68,39 @@ export function verifySessionToken(token: string): SessionPayload | null {
   if (!safeCompareStrings(sig, expectedSig)) return null;
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-    if (payload.role !== 'admin' || !payload.email) return null;
+    if (
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    if (
+      payload.role !== 'admin' ||
+      typeof payload.email !== 'string' ||
+      !payload.email ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub
+    ) {
+      return null;
+    }
     return payload;
   } catch {
     return null;
   }
+}
+
+export function sanitizeOriginParts(
+  rawProto: string | undefined,
+  rawHost: string | undefined,
+  fallbackPort: number,
+): string {
+  const proto = rawProto?.split(',')[0]?.trim().toLowerCase() === 'https' ? 'https' : 'http';
+  const candidateHost = rawHost?.split(',')[0]?.trim() || '';
+  const validHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(candidateHost)
+    ? candidateHost
+    : `localhost:${fallbackPort}`;
+  return `${proto}://${validHost}`;
 }
 
 export function escapeHtml(input: string): string {
