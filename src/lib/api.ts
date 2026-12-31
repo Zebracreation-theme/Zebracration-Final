@@ -27,9 +27,18 @@ import type {
   StoreSettings,
 } from '../types/store';
 
-// Admin and customer session tokens held strictly in JS memory (never written to localStorage/sessionStorage)
+const CUSTOMER_TOKEN_KEY = 'zc_customer_session_token';
+
+// Admin session tokens held strictly in JS memory (never written to localStorage/sessionStorage)
 let adminToken: string | null = null;
-let customerToken: string | null = null;
+let customerToken: string | null = ((): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(CUSTOMER_TOKEN_KEY) || sessionStorage.getItem(CUSTOMER_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+})();
 
 export function setAdminToken(token: string | null) {
   adminToken = token;
@@ -41,6 +50,19 @@ export function getAdminToken(): string | null {
 
 export function setCustomerToken(token: string | null) {
   customerToken = token;
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        localStorage.setItem(CUSTOMER_TOKEN_KEY, token);
+        sessionStorage.setItem(CUSTOMER_TOKEN_KEY, token);
+      } else {
+        localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+        sessionStorage.removeItem(CUSTOMER_TOKEN_KEY);
+      }
+    } catch {
+      // In private browsing or storage disabled environments, fallback to in-memory customerToken
+    }
+  }
 }
 
 export function getCustomerToken(): string | null {
@@ -250,6 +272,11 @@ export const customerApi = {
     apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/magic-link', {
       method: 'POST',
       body: JSON.stringify({ email }),
+    }),
+  exchangeCallback: (payload: { code?: string; token_hash?: string; type?: string }) =>
+    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/callback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   verifyOtp: (email: string, token: string) =>
     apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/verify-otp', {

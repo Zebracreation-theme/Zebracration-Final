@@ -3255,6 +3255,17 @@ summary:focus-visible {
   flex-shrink: 0;
 }
 
+.zc-magic-icon-circle {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: rgba(148, 30, 118, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto;
+}
+
 .zc-auth-info {
   margin: 0;
   font-size: 0.84rem;

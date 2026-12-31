@@ -33,3 +33,42 @@ test('password recovery preserves 429 and Retry-After details for the cooldown U
     globalThis.fetch = originalFetch;
   }
 });
+
+test('magic link redirect uses the configured app origin and /auth/callback path', () => {
+  const originalAppUrl = process.env.APP_URL;
+  process.env.APP_URL = 'https://zebra-creation.example.com/';
+  try {
+    assert.equal(`${resolveBaseUrl('internal-service.local', 'http')}/auth/callback`, 'https://zebra-creation.example.com/auth/callback');
+  } finally {
+    if (originalAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = originalAppUrl;
+  }
+});
+
+test('customerApi.exchangeCallback calls /api/auth/customer/callback with code or token_hash', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = '';
+  let requestedBody = '';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requestedUrl = String(input);
+    requestedBody = String(init?.body || '');
+    return new Response(
+      JSON.stringify({
+        token: 'test-access-token-123',
+        user: { id: 'usr-1', email: 'customer@example.com', emailVerified: true },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await customerApi.exchangeCallback({ code: 'pkce-test-code' });
+    assert.equal(requestedUrl, '/api/auth/customer/callback');
+    assert.ok(requestedBody.includes('pkce-test-code'));
+    assert.equal(res.token, 'test-access-token-123');
+    assert.equal(res.user.email, 'customer@example.com');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

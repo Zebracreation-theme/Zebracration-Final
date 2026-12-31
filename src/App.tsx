@@ -30,7 +30,7 @@ import {
   SUBJECT_CATEGORIES,
   ZEBRA_EDIT_CATEGORIES,
 } from './data/catalog';
-import { adminApi, customerApi, setCustomerToken, storefrontApi } from './lib/api';
+import { adminApi, customerApi, getCustomerToken, setCustomerToken, storefrontApi } from './lib/api';
 import { formatUsd } from './lib/usStates';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -98,6 +98,7 @@ function parseRouteFromLocation(): AppView {
   const params = new URLSearchParams(window.location.search);
 
   if (path === '/admin' || path.startsWith('/admin/')) return { name: 'admin' };
+  if (path === '/auth/callback' || path === '/auth/callback/') return { name: 'account' };
   if (path === '/login' || path === '/login/') return { name: 'account', initialTab: 'login' };
   if (path === '/signup' || path === '/signup/') return { name: 'account', initialTab: 'signup' };
   if (path === '/reset-password' || path === '/reset-password/') {
@@ -354,56 +355,136 @@ export function App() {
       .catch(() => undefined);
   }, [loadCatalog]);
 
-  // Handle Supabase Email Auth redirect hash tokens (confirmation, magic link, password recovery)
+  // Handle Supabase Auth redirects (magic link PKCE code, token_hash, implicit hash, and error states)
   useEffect(() => {
+    const rawSearch = window.location.search;
     const rawHash = window.location.hash;
-    if (!rawHash || rawHash.length < 2) return;
-    const hashParams = new URLSearchParams(rawHash.slice(1));
-    const accessToken = hashParams.get('access_token');
-    const authType = (hashParams.get('type') || '').toLowerCase();
-    const hashError = hashParams.get('error_description') || hashParams.get('error');
+    const searchParams = new URLSearchParams(rawSearch);
+    const hashParams = rawHash && rawHash.length > 1 ? new URLSearchParams(rawHash.slice(1)) : null;
 
-    if (!accessToken && !hashError) return;
+    const code = searchParams.get('code');
+    const tokenHash = searchParams.get('token_hash');
+    const otpType = searchParams.get('type') || undefined;
+    const accessToken = hashParams?.get('access_token');
 
-    // Immediately strip sensitive tokens or error payloads from the URL fragment
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const queryError = searchParams.get('error_description') || searchParams.get('error');
+    const queryErrorCode = searchParams.get('error_code');
+    const hashError = hashParams?.get('error_description') || hashParams?.get('error');
+    const hashErrorCode = hashParams?.get('error_code');
 
-    if (hashError) {
-      setAuthCallbackMessage('This email link is invalid or has expired. Please request a new one.');
-      setView({ name: 'account', initialTab: authType === 'recovery' ? 'forgot' : 'login' });
+    const hasAuthData = Boolean(code || tokenHash || accessToken || queryError || hashError);
+    if (!hasAuthData) return;
+
+    // Immediately sanitize URL to prevent token leakage and stop replay loops
+    window.history.replaceState(null, '', '/account');
+    setView({ name: 'account' });
+
+    const combinedError = queryError || hashError || '';
+    const isExpiredError =
+      queryErrorCode === 'otp_expired' ||
+      hashErrorCode === 'otp_expired' ||
+      combinedError.toLowerCase().includes('expired') ||
+      combinedError.toLowerCase().includes('invalid') ||
+      combinedError.toLowerCase().includes('used');
+
+    if (queryError || hashError) {
+      setAuthCallbackMessage(
+        isExpiredError
+          ? 'This magic sign-in link has expired or has already been used. Please request a new one below.'
+          : combinedError || 'Unable to sign in with this link. Please request a new one below.',
+      );
       return;
     }
 
-    if (!accessToken) return;
+    let active = true;
+
+    if (code || tokenHash) {
+      customerApi
+        .exchangeCallback({
+          code: code || undefined,
+          token_hash: tokenHash || undefined,
+          type: otpType,
+        })
+        .then((res) => {
+          if (!active) return;
+          setCustomerToken(res.token);
+          setCustomerUser(res.user);
+          setAuthCallbackMessage('You are now signed in to your account.');
+          setView({ name: 'account' });
+        })
+        .catch((err) => {
+          if (!active) return;
+          setCustomerToken(null);
+          setCustomerUser(null);
+          const errCode = (err as { code?: string })?.code;
+          const errMsg = err instanceof Error ? err.message : '';
+          const expired =
+            errCode === 'link_expired' ||
+            errMsg.toLowerCase().includes('expired') ||
+            errMsg.toLowerCase().includes('used') ||
+            errMsg.toLowerCase().includes('invalid');
+          setAuthCallbackMessage(
+            expired
+              ? 'This magic sign-in link has expired or has already been used. Please request a new one below.'
+              : errMsg || 'Unable to complete sign-in. Please request a new link below.',
+          );
+          setView({ name: 'account' });
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    if (accessToken) {
+      setCustomerToken(accessToken);
+      customerApi
+        .me()
+        .then((res) => {
+          if (!active) return;
+          setCustomerUser(res.user);
+          setAuthCallbackMessage('You are now signed in to your account.');
+          setView({ name: 'account' });
+        })
+        .catch(() => {
+          if (!active) return;
+          setCustomerToken(null);
+          setCustomerUser(null);
+          setAuthCallbackMessage(
+            'This magic sign-in link has expired or has already been used. Please request a new one below.',
+          );
+          setView({ name: 'account' });
+        });
+      return () => {
+        active = false;
+      };
+    }
+  }, []);
+
+  // Restore persisted customer session on startup (desktop and mobile browser refresh / tab switch)
+  useEffect(() => {
+    const existingToken = getCustomerToken();
+    if (!existingToken) return;
+
+    // Do not race if the URL is currently processing a callback
+    const search = window.location.search;
+    const hash = window.location.hash;
+    if (search.includes('code=') || search.includes('token_hash=') || hash.includes('access_token=')) {
+      return;
+    }
 
     let active = true;
-    setCustomerToken(accessToken);
     customerApi
       .me()
       .then((res) => {
-        if (!active) return;
-        setCustomerUser(res.user);
-        setAuthCallbackMessage(
-          authType === 'recovery'
-            ? 'Email link verified. Choose a new password below.'
-            : authType === 'signup'
-              ? 'Your email address is verified and you are now signed in.'
-              : 'You are now signed in via your email link.',
-        );
-        const targetTab = authType === 'recovery' ? 'reset' : 'login';
-        setView({ name: 'account', initialTab: targetTab });
-        if (targetTab === 'reset') {
-          window.history.replaceState(null, '', '/reset-password');
-        } else {
-          window.history.replaceState(null, '', '/account');
+        if (active && res.user) {
+          setCustomerUser(res.user);
         }
       })
       .catch(() => {
-        if (!active) return;
-        setCustomerToken(null);
-        setCustomerUser(null);
-        setAuthCallbackMessage('That email link has expired. Please sign in or request a new link.');
-        setView({ name: 'account', initialTab: 'login' });
+        if (active) {
+          setCustomerToken(null);
+          setCustomerUser(null);
+        }
       });
 
     return () => {

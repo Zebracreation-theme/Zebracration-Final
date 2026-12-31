@@ -178,6 +178,7 @@ export function buildRobotsTxt(reqHost?: string, proto?: string): string {
     'Allow: /collections/',
     'Disallow: /admin',
     'Disallow: /account',
+    'Disallow: /auth/callback',
     'Disallow: /login',
     'Disallow: /signup',
     'Disallow: /reset-password',
@@ -827,6 +828,7 @@ export function renderSeoHtml(
     pathname.startsWith('/login') ||
     pathname.startsWith('/signup') ||
     pathname.startsWith('/reset-password') ||
+    pathname.startsWith('/auth/callback') ||
     pathname.startsWith('/checkout') ||
     pathname.startsWith('/order-confirmation')
   ) {

@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
-  ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
   LogOut,
   Mail,
   Package,
@@ -83,18 +79,9 @@ export function CustomerAccountView({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [recentLookups, setRecentLookups] = useState<RecentLookupEntry[]>([]);
 
-  // Supabase Email Auth state
-  const [authMode, setAuthMode] = useState<AuthMode>(initialTab ?? 'login');
-  const [authName, setAuthName] = useState('');
+  // Supabase Passwordless Magic Link Auth state
   const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
   const [magicLinkSent, setMagicLinkSent] = useState(false);
-  const [needsVerificationEmail, setNeedsVerificationEmail] = useState<string | null>(null);
-  const [resendLoading, setResendLoading] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
@@ -131,17 +118,6 @@ export function CustomerAccountView({
   }, [prefillOrderNumber]);
 
   useEffect(() => {
-    if (initialTab) {
-      setAuthMode(initialTab);
-      setAuthError(null);
-      if (initialTab !== 'magic-link') {
-        setMagicLinkSent(false);
-        setOtpCode('');
-      }
-    }
-  }, [initialTab]);
-
-  useEffect(() => {
     if (authCallbackMessage) {
       setAuthInfo(authCallbackMessage);
       setAuthError(null);
@@ -176,27 +152,12 @@ export function CustomerAccountView({
   }, [customerUser, supabaseConfigured, onCustomerAuthChange]);
 
   useEffect(() => {
-    if (customerUser && supabaseConfigured && authMode !== 'reset') {
+    if (customerUser && supabaseConfigured) {
       void loadCustomerOrders();
     } else if (!customerUser) {
       setOrders([]);
     }
-  }, [customerUser, supabaseConfigured, authMode, loadCustomerOrders]);
-
-  const switchMode = (nextMode: AuthMode) => {
-    setAuthMode(nextMode);
-    setAuthError(null);
-    setAuthInfo(null);
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-    if (nextMode !== 'magic-link') {
-      setMagicLinkSent(false);
-      setOtpCode('');
-    }
-    if (nextMode !== 'login' && nextMode !== 'signup') {
-      setNeedsVerificationEmail(null);
-    }
-  };
+  }, [customerUser, supabaseConfigured, loadCustomerOrders]);
 
   const openGuestTracking = async (orderNumber: string, email: string) => {
     const cleanNum = orderNumber.trim().toUpperCase();
@@ -280,128 +241,44 @@ export function CustomerAccountView({
     return tracking;
   }, [refreshSource]);
 
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const isRecoveryRequest = authMode === 'forgot';
-    if (
-      isRecoveryRequest &&
-      (recoveryRequestInFlight.current || recoveryCooldownSeconds > 0)
-    ) {
+  const handleSendMagicLink = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanEmail = authEmail.trim().toLowerCase();
+    if (!cleanEmail) {
+      setAuthError('Please enter your email address.');
       return;
     }
-    if (isRecoveryRequest) recoveryRequestInFlight.current = true;
+    if (recoveryRequestInFlight.current || recoveryCooldownSeconds > 0) return;
+    recoveryRequestInFlight.current = true;
     setAuthError(null);
     setAuthInfo(null);
     setAuthSubmitting(true);
 
     try {
-      if (authMode === 'signup') {
-        const cleanEmail = authEmail.trim().toLowerCase();
-        const res = await customerApi.signup({
-          fullName: authName.trim(),
-          email: cleanEmail,
-          password: authPassword,
-        });
-        if (res.token && res.user) {
-          setCustomerToken(res.token);
-          onCustomerAuthChange(res.user);
-          setAuthPassword('');
-          setNeedsVerificationEmail(null);
-        } else {
-          setAuthInfo(
-            'Account created. Check your inbox and click the confirmation link to verify your email before signing in.',
-          );
-          setNeedsVerificationEmail(cleanEmail);
-          setAuthMode('login');
-          setAuthPassword('');
-        }
-      } else if (authMode === 'login') {
-        const cleanEmail = authEmail.trim().toLowerCase();
-        const res = await customerApi.login(cleanEmail, authPassword);
-        setCustomerToken(res.token);
-        onCustomerAuthChange(res.user);
-        setAuthPassword('');
-        setNeedsVerificationEmail(null);
-      } else if (authMode === 'magic-link') {
-        const cleanEmail = authEmail.trim().toLowerCase();
-        if (!magicLinkSent) {
-          const res = await customerApi.sendMagicLink(cleanEmail);
-          setMagicLinkSent(true);
-          setAuthInfo(
-            res.message ||
-              'We sent a sign-in link and 6-digit code to your email address. Enter the code below or click the link.',
-          );
-        } else {
-          const cleanCode = otpCode.trim().replace(/\s+/g, '');
-          const res = await customerApi.verifyOtp(cleanEmail, cleanCode);
-          setCustomerToken(res.token);
-          onCustomerAuthChange(res.user);
-          setOtpCode('');
-          setMagicLinkSent(false);
-        }
-      } else if (authMode === 'forgot') {
-        const cleanEmail = authEmail.trim().toLowerCase();
-        const res = await customerApi.forgotPassword(cleanEmail);
-        setRecoveryCooldownSeconds(60);
-        setAuthInfo(
-          res.message ||
-            'If an account exists for that email address, a password reset link has been sent.',
-        );
-      } else if (authMode === 'reset') {
-        if (authPassword.length < 8) {
-          setAuthError('Please choose a password with at least 8 characters.');
-          return;
-        }
-        if (authPassword !== confirmPassword) {
-          setAuthError('Passwords do not match.');
-          return;
-        }
-        const res = await customerApi.updatePassword(authPassword);
-        setAuthPassword('');
-        setConfirmPassword('');
-        setAuthInfo(res.message || 'Your password has been updated.');
-        setAuthMode('login');
-        if (window.location.pathname === '/reset-password') {
-          window.history.replaceState(null, '', '/account');
-        }
-      }
+      const res = await customerApi.sendMagicLink(cleanEmail);
+      setMagicLinkSent(true);
+      setRecoveryCooldownSeconds(60);
+      setAuthInfo(res.message || 'We sent a secure magic sign-in link to your email address.');
     } catch (err) {
-      const code = getApiErrorCode(err);
-      const message = err instanceof Error ? err.message : 'Authentication failed.';
-      const status = err && typeof err === 'object' && 'status' in err
-        ? Number((err as { status?: unknown }).status)
-        : 0;
-      if (isRecoveryRequest && status === 429) {
-        const retryAfter = err && typeof err === 'object' && 'retryAfterSeconds' in err
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      const retryAfter =
+        err && typeof err === 'object' && 'retryAfterSeconds' in err
           ? Number((err as { retryAfterSeconds?: unknown }).retryAfterSeconds)
           : 0;
+      if (status === 429) {
         setRecoveryCooldownSeconds(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60);
-        setAuthError('Supabase is temporarily limiting password reset emails. Please wait for the countdown before trying again. The limit may remain active longer if the project email quota is exhausted.');
+        setAuthError(
+          'Email sending limit reached in Supabase. Please wait a moment before trying again, or configure Custom SMTP in your Supabase Auth settings.',
+        );
       } else {
-        setAuthError(message);
-      }
-      if (code === 'email_not_confirmed') {
-        setNeedsVerificationEmail(authEmail.trim().toLowerCase());
+        setAuthError(err instanceof Error ? err.message : 'Unable to send magic link right now.');
       }
     } finally {
-      if (isRecoveryRequest) recoveryRequestInFlight.current = false;
+      recoveryRequestInFlight.current = false;
       setAuthSubmitting(false);
-    }
-  };
-
-  const handleResendVerification = async (targetEmail: string) => {
-    const cleanEmail = targetEmail.trim().toLowerCase();
-    if (!cleanEmail) return;
-    setResendLoading(true);
-    setAuthError(null);
-    setAuthInfo(null);
-    try {
-      const res = await customerApi.resendVerification(cleanEmail);
-      setAuthInfo(res.message || 'A fresh verification email has been sent.');
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to resend verification email.');
-    } finally {
-      setResendLoading(false);
     }
   };
 
@@ -415,7 +292,7 @@ export function CustomerAccountView({
     setRefreshSource(null);
     setAuthInfo(null);
     setAuthError(null);
-    setAuthMode('login');
+    setMagicLinkSent(false);
   };
 
   const handleSaveProfileName = async (e: FormEvent) => {
@@ -453,17 +330,7 @@ export function CustomerAccountView({
     }
   };
 
-  const showResetForm = authMode === 'reset';
-  const showSignedInAccount = Boolean(customerUser && !showResetForm);
-
-  const authHeading =
-    authMode === 'signup'
-      ? 'Create Account'
-      : authMode === 'forgot'
-        ? 'Reset Password'
-        : authMode === 'reset'
-          ? 'New Password'
-          : 'Sign In';
+  const showSignedInAccount = Boolean(customerUser);
 
   return (
     <section className="zc-section zc-scheme-paper">
@@ -527,11 +394,18 @@ export function CustomerAccountView({
                       <button
                         type="button"
                         className="zc-btn zc-btn--outline zc-btn--sm"
-                        disabled={resendLoading}
-                        onClick={() => void handleResendVerification(customerUser.email)}
+                        disabled={authSubmitting || recoveryCooldownSeconds > 0}
+                        onClick={() => {
+                          setAuthEmail(customerUser.email);
+                          void handleSendMagicLink();
+                        }}
                       >
                         <Mail size={14} />
-                        <span>{resendLoading ? 'Sending...' : 'Resend Verification'}</span>
+                        <span>
+                          {recoveryCooldownSeconds > 0
+                            ? `Wait ${recoveryCooldownSeconds}s`
+                            : 'Send Magic Link'}
+                        </span>
                       </button>
                     )}
                     {supabaseConfigured && (
@@ -679,9 +553,9 @@ export function CustomerAccountView({
                   </div>
                 )}
               </>
-            ) : (
+            ) : !magicLinkSent ? (
               <div className="zc-simple-auth">
-                <h1 className="zc-heading zc-simple-auth__title">{authHeading}</h1>
+                <h1 className="zc-heading zc-simple-auth__title">Sign In</h1>
 
                 {authError && (
                   <div className="zc-alert zc-alert--error" role="alert">
@@ -694,237 +568,139 @@ export function CustomerAccountView({
                   </div>
                 )}
 
-                {needsVerificationEmail && authMode === 'login' && (
-                  <div className="zc-auth-verify-box">
-                    <span>Email not verified yet.</span>
-                    <button
-                      type="button"
-                      className="zc-auth-link-btn"
-                      disabled={resendLoading}
-                      onClick={() => void handleResendVerification(needsVerificationEmail)}
-                    >
-                      {resendLoading ? 'Sending...' : 'Resend email'}
-                    </button>
+                <form onSubmit={(e) => void handleSendMagicLink(e)} className="zc-account-form">
+                  <div className="zc-field">
+                    <label htmlFor="zc-cust-email" className="zc-label">
+                      Email
+                    </label>
+                    <input
+                      id="zc-cust-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      className="zc-input"
+                      placeholder="you@example.com"
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value)}
+                    />
                   </div>
-                )}
-
-                <form onSubmit={(e) => void handleAuthSubmit(e)} className="zc-account-form">
-                  {authMode === 'signup' && (
-                    <div className="zc-field">
-                      <label htmlFor="zc-cust-name" className="zc-label">
-                        Full Name
-                      </label>
-                      <input
-                        id="zc-cust-name"
-                        type="text"
-                        required
-                        autoComplete="name"
-                        className="zc-input"
-                        placeholder="Jane Doe"
-                        value={authName}
-                        onChange={(e) => setAuthName(e.target.value)}
-                      />
-                    </div>
-                  )}
-
-                  {authMode !== 'reset' && (
-                    <div className="zc-field">
-                      <label htmlFor="zc-cust-email" className="zc-label">
-                        Email
-                      </label>
-                      <input
-                        id="zc-cust-email"
-                        type="email"
-                        required
-                        autoComplete="email"
-                        className="zc-input"
-                        placeholder="you@example.com"
-                        value={authEmail}
-                        onChange={(e) => setAuthEmail(e.target.value)}
-                      />
-                    </div>
-                  )}
-
-                  {(authMode === 'login' || authMode === 'signup' || authMode === 'reset') && (
-                    <div className="zc-field">
-                      <div className="zc-label-row">
-                        <label htmlFor="zc-cust-password" className="zc-label">
-                          {authMode === 'reset' ? 'New Password' : 'Password'}
-                        </label>
-                        {authMode === 'login' && (
-                          <button
-                            type="button"
-                            className="zc-auth-link-btn"
-                            onClick={() => switchMode('forgot')}
-                          >
-                            Forgot password?
-                          </button>
-                        )}
-                      </div>
-                      <div className="zc-pw-wrap">
-                        <input
-                          id="zc-cust-password"
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          minLength={authMode === 'login' ? 1 : 8}
-                          autoComplete={
-                            authMode === 'login' ? 'current-password' : 'new-password'
-                          }
-                          className="zc-input zc-pw-input"
-                          placeholder={authMode === 'login' ? 'Password' : 'At least 8 characters'}
-                          value={authPassword}
-                          onChange={(e) => setAuthPassword(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="zc-pw-toggle"
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          aria-pressed={showPassword}
-                          onClick={() => setShowPassword((prev) => !prev)}
-                        >
-                          {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {authMode === 'reset' && (
-                    <div className="zc-field">
-                      <label htmlFor="zc-cust-confirm-password" className="zc-label">
-                        Confirm Password
-                      </label>
-                      <div className="zc-pw-wrap">
-                        <input
-                          id="zc-cust-confirm-password"
-                          type={showConfirmPassword ? 'text' : 'password'}
-                          required
-                          minLength={8}
-                          autoComplete="new-password"
-                          className="zc-input zc-pw-input"
-                          placeholder="Confirm password"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="zc-pw-toggle"
-                          aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                          aria-pressed={showConfirmPassword}
-                          onClick={() => setShowConfirmPassword((prev) => !prev)}
-                        >
-                          {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
                   <button
                     type="submit"
                     className="zc-btn zc-btn--full"
-                    disabled={
-                      authSubmitting ||
-                      googleBusy ||
-                      (authMode === 'forgot' && recoveryCooldownSeconds > 0)
-                    }
+                    disabled={authSubmitting || googleBusy || recoveryCooldownSeconds > 0}
                   >
-                    {authMode === 'forgot' || authMode === 'reset' ? (
-                      <KeyRound size={16} aria-hidden="true" />
-                    ) : (
-                      <Mail size={16} aria-hidden="true" />
-                    )}
+                    <Mail size={16} aria-hidden="true" />
                     <span>
                       {authSubmitting
-                        ? 'Please wait...'
-                        : authMode === 'signup'
-                          ? 'Create Account'
-                          : authMode === 'forgot'
-                            ? 'Send Reset Link'
-                            : authMode === 'reset'
-                              ? 'Update Password'
-                              : 'Continue with Email'}
+                        ? 'Sending Link...'
+                        : recoveryCooldownSeconds > 0
+                          ? `Wait ${recoveryCooldownSeconds}s`
+                          : 'Send Magic Link'}
                     </span>
                   </button>
-
-                  {authMode === 'forgot' && recoveryCooldownSeconds > 0 && (
-                    <p className="zc-auth-info" role="status" aria-live="polite">
-                      Retry in {recoveryCooldownSeconds}s.
-                    </p>
-                  )}
                 </form>
 
-                {(authMode === 'login' || authMode === 'signup') && (
-                  <>
-                    <div className="zc-auth-divider" aria-hidden="true">
-                      <span>or</span>
-                    </div>
+                <div className="zc-auth-divider" aria-hidden="true">
+                  <span>or</span>
+                </div>
 
-                    <button
-                      type="button"
-                      className="zc-google-btn"
-                      disabled={googleBusy || authSubmitting}
-                      onClick={() => void handleGoogleSignIn()}
-                    >
-                      <svg
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        aria-hidden="true"
-                        focusable="false"
-                      >
-                        <path
-                          fill="#4285F4"
-                          d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                        />
-                      </svg>
-                      <span>{googleBusy ? 'Connecting...' : 'Continue with Google'}</span>
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  className="zc-google-btn"
+                  disabled={googleBusy || authSubmitting}
+                  onClick={() => void handleGoogleSignIn()}
+                >
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                    />
+                  </svg>
+                  <span>{googleBusy ? 'Connecting...' : 'Continue with Google'}</span>
+                </button>
 
                 <div className="zc-auth-trust">
                   <ShieldCheck size={15} strokeWidth={1.9} aria-hidden="true" />
                   <span>Trusted, encrypted &amp; secure login.</span>
                 </div>
+              </div>
+            ) : (
+              <div className="zc-simple-auth zc-magic-sent-box">
+                <div style={{ textAlign: 'center', marginBottom: 20 }}>
+                  <div className="zc-magic-icon-circle">
+                    <Mail size={28} style={{ color: 'var(--zc-primary)' }} />
+                  </div>
+                  <h1 className="zc-heading zc-simple-auth__title" style={{ marginTop: 14 }}>
+                    Check your email
+                  </h1>
+                  <p className="zc-track-note" style={{ maxWidth: 360, margin: '8px auto 0' }}>
+                    We sent a secure magic sign-in link to <strong>{authEmail}</strong>. Click the link in your inbox to sign in automatically.
+                  </p>
+                </div>
 
-                <div className="zc-auth-links zc-auth-links--center">
-                  {authMode === 'forgot' || authMode === 'reset' ? (
-                    <button
-                      type="button"
-                      className="zc-auth-link-btn zc-auth-back"
-                      onClick={() => switchMode('login')}
-                    >
-                      <ArrowLeft size={14} aria-hidden="true" />
-                      <span>Back to Sign In</span>
-                    </button>
-                  ) : authMode === 'login' ? (
-                    <button
-                      type="button"
-                      className="zc-auth-link-btn"
-                      onClick={() => switchMode('signup')}
-                    >
-                      Create account
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="zc-auth-link-btn"
-                      onClick={() => switchMode('login')}
-                    >
-                      Sign in
-                    </button>
-                  )}
+                {authError && (
+                  <div className="zc-alert zc-alert--error" role="alert">
+                    {authError}
+                  </div>
+                )}
+                {authInfo && (
+                  <div className="zc-alert zc-alert--ok" role="status">
+                    {authInfo}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
+                  <button
+                    type="button"
+                    className="zc-btn zc-btn--full"
+                    disabled={authSubmitting || recoveryCooldownSeconds > 0}
+                    onClick={() => void handleSendMagicLink()}
+                  >
+                    <RefreshCw size={15} className={authSubmitting ? 'zc-spin' : undefined} />
+                    <span>
+                      {authSubmitting
+                        ? 'Resending...'
+                        : recoveryCooldownSeconds > 0
+                          ? `Resend link in ${recoveryCooldownSeconds}s`
+                          : 'Resend magic link'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="zc-btn zc-btn--outline zc-btn--full"
+                    onClick={() => {
+                      setMagicLinkSent(false);
+                      setAuthError(null);
+                      setAuthInfo(null);
+                    }}
+                  >
+                    <span>Use a different email</span>
+                  </button>
+                </div>
+
+                <div className="zc-auth-trust" style={{ marginTop: 24 }}>
+                  <ShieldCheck size={15} strokeWidth={1.9} aria-hidden="true" />
+                  <span>Trusted, encrypted &amp; secure login.</span>
                 </div>
               </div>
             )}

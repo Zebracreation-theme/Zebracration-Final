@@ -1711,7 +1711,7 @@ async function startServer() {
     try {
       const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
       const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-      const redirectTo = `${resolveBaseUrl(host, proto)}/login`;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/auth/callback`;
       const sbAuth = createSupabaseAuthClient()!;
       const { error } = await sbAuth.auth.signInWithOtp({
         email: parsed.data.email.toLowerCase(),
@@ -1733,7 +1733,7 @@ async function startServer() {
       }
       res.json({
         ok: true,
-        message: 'If an account can receive email at that address, we sent a sign-in link and 6-digit code.',
+        message: 'We sent a secure magic sign-in link to your email address.',
       });
     } catch (err) {
       console.error('Customer magic link error:', err);
@@ -1781,6 +1781,77 @@ async function startServer() {
     } catch (err) {
       console.error('Customer OTP verify error:', err);
       res.status(500).json({ error: 'Unable to verify code right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/callback', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
+      return;
+    }
+    const schema = z.object({
+      code: z.string().trim().optional(),
+      token_hash: z.string().trim().optional(),
+      type: z.string().trim().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success || (!parsed.data.code && !parsed.data.token_hash)) {
+      res.status(400).json({ error: 'Invalid authentication callback payload.' });
+      return;
+    }
+    try {
+      const sbAuth = createSupabaseAuthClient()!;
+      let authResult: {
+        data: { session: any; user: any };
+        error: any;
+      } | null = null;
+
+      if (parsed.data.code) {
+        authResult = await sbAuth.auth.exchangeCodeForSession(parsed.data.code);
+      } else if (parsed.data.token_hash) {
+        const otpType = (parsed.data.type || 'magiclink') as
+          | 'magiclink'
+          | 'email'
+          | 'recovery'
+          | 'signup'
+          | 'invite';
+        authResult = await sbAuth.auth.verifyOtp({
+          token_hash: parsed.data.token_hash,
+          type: otpType,
+        });
+      }
+
+      if (authResult?.error || !authResult?.data?.session?.access_token || !authResult?.data?.user) {
+        const errMsg = authResult?.error?.message?.toLowerCase() || '';
+        if (errMsg.includes('expired') || errMsg.includes('invalid') || errMsg.includes('used')) {
+          res.status(401).json({
+            error: 'This magic sign-in link has expired or has already been used. Please request a new one.',
+            code: 'link_expired',
+          });
+          return;
+        }
+        res.status(400).json({ error: authResult?.error?.message || 'Authentication failed.' });
+        return;
+      }
+
+      const session = authResult.data.session;
+      const user = authResult.data.user;
+
+      res.json({
+        token: session.access_token,
+        user: {
+          id: user.id,
+          email: user.email ?? '',
+          fullName:
+            typeof user.user_metadata?.full_name === 'string'
+              ? user.user_metadata.full_name
+              : undefined,
+          emailVerified: Boolean(user.email_confirmed_at),
+        },
+      });
+    } catch (err) {
+      console.error('Customer callback error:', err);
+      res.status(500).json({ error: 'Unable to complete sign-in right now.' });
     }
   });
 
