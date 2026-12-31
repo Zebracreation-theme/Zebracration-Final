@@ -312,6 +312,8 @@ export async function readStore(): Promise<LocalStoreState> {
         : { ...DEFAULT_STORE_SETTINGS },
       newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
       contact_messages: (contactRes.data ?? []) as DbContactMessage[],
+      // Reservation records are managed by atomic RPCs; stock availability is read from inventory.quantity_reserved.
+      order_inventory_reservations: [],
     };
   }
   return ensureLocalState();
