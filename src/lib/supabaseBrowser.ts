@@ -19,8 +19,9 @@ const publishableKey =
 export function getCustomerAuthRedirectUrl(): string {
   const configured = buildEnv?.VITE_AUTH_REDIRECT_URL?.trim();
   if (configured) return configured;
-  if (typeof window === 'undefined') return 'https://zebracreation.store/auth/callback';
-  return new URL('/auth/callback', window.location.origin).toString();
+  // Supabase logs confirm the canonical site root is an allowed production redirect.
+  // App.tsx processes the PKCE code from the query string on any route, including "/".
+  return 'https://zebracreation.store/';
 }
 
 /**
