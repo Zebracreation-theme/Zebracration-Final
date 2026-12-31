@@ -95,7 +95,7 @@ export function injectSeoIntoHtml(
   let description =
     'Shop expressive teacher-inspired dresses, subject-led prints, and occasionwear crafted for educators across the United States. USD checkout & fast US shipping.';
   let canonical = `${baseUrl}${pathname === '/' ? '/' : pathname}`;
-  let ogImage = `${baseUrl}/media/hero_banner_1798357958610.jpg`;
+  let ogImage = `${baseUrl}/media/hero_banner_1798357958610.webp`;
   let robots = 'index, follow';
   let jsonLdBlocks: Record<string, unknown>[] = [];
   let initialContentHtml = '';

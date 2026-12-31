@@ -639,7 +639,6 @@ export function App() {
                   alt="Zebra Creation teacher dress editorial campaign"
                   className="zc-hero__img"
                 />
-                <div className="zc-hero__overlay" aria-hidden="true" />
                 <div className="zc-hero__box">
                   <p className="zc-eyebrow">Zebra Creation</p>
                   <h1 className="zc-heading zc-hero__title">Wear Your Subject. Own Your Style.</h1>
@@ -689,29 +688,42 @@ export function App() {
               </div>
             </section>
 
-            {/* 3. category_style_grid */}
+            {/* 3. category_style_grid — Full-Bleed Lookbook Portrait Cards */}
             <section className="zc-section zc-scheme-lilac">
               <div className="zc-container">
-                <div className="zc-section-head">
-                  <div>
-                    <p className="zc-eyebrow">Browse Categories</p>
-                    <h2 className="zc-heading zc-section-head__title">Explore the Zebra Edit</h2>
-                  </div>
+                <div className="zc-section-head zc-section-head--center">
+                  <p className="zc-eyebrow">Browse Categories</p>
+                  <h2 className="zc-heading zc-section-head__title">Explore the Zebra Edit</h2>
+                  <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
+                    Signature classroom silhouettes and elevated everyday pieces designed for movement,
+                    comfort, and effortless confidence.
+                  </p>
                 </div>
-                <div className="zc-multi-grid">
-                  {ZEBRA_EDIT_CATEGORIES.map((cat) => (
+                <div className="zc-edit-grid">
+                  {ZEBRA_EDIT_CATEGORIES.map((cat, idx) => (
                     <button
                       key={cat.title}
                       type="button"
-                      className="zc-multi-card"
+                      className="zc-edit-card"
+                      style={{ ['--stagger' as string]: idx }}
                       onClick={() => navigate({ name: 'collection', handle: cat.handle })}
                     >
-                      <span className="zc-multi-card__icon" aria-hidden="true">
-                        <CategoryIcon name={cat.icon} />
-                      </span>
-                      <h3 className="zc-multi-card__title">{cat.title}</h3>
-                      <p className="zc-multi-card__text">{cat.text}</p>
-                      <span className="zc-multi-card__link">{cat.linkLabel} →</span>
+                      <img
+                        src={cat.image}
+                        alt={cat.imageAlt}
+                        loading="lazy"
+                        className="zc-edit-card__img"
+                      />
+                      <span className="zc-edit-card__scrim" aria-hidden="true" />
+                      <span className="zc-edit-card__index">{cat.index}</span>
+                      <div className="zc-edit-card__body">
+                        <h3 className="zc-edit-card__title">{cat.title}</h3>
+                        <p className="zc-edit-card__text">{cat.text}</p>
+                        <span className="zc-edit-card__cta">
+                          <span>{cat.linkLabel}</span>
+                          <span className="zc-edit-card__arrow" aria-hidden="true">→</span>
+                        </span>
+                      </div>
                     </button>
                   ))}
                 </div>
@@ -786,31 +798,46 @@ export function App() {
               </div>
             </section>
 
-            {/* 6. subject_categories */}
+            {/* 6. subject_categories — Couture Medallion Showcase Cards (completely distinct style) */}
             <section className="zc-section zc-scheme-lilac">
               <div className="zc-container">
                 <div className="zc-section-head zc-section-head--center">
                   <p className="zc-eyebrow">Shop By Discipline</p>
                   <h2 className="zc-heading zc-section-head__title">Find Your Subject</h2>
+                  <p className="zc-section-head__desc" style={{ marginInline: 'auto' }}>
+                    Original prints crafted around the lessons, formulas, and stories you love to
+                    share every day.
+                  </p>
                 </div>
-                <div className="zc-multi-grid">
-                  {SUBJECT_CATEGORIES.map((sub) => (
+                <div className="zc-subject-grid">
+                  {SUBJECT_CATEGORIES.map((sub, idx) => (
                     <button
                       key={sub.title}
                       type="button"
-                      className="zc-multi-card"
+                      className="zc-subject-card"
+                      style={{ ['--stagger' as string]: idx }}
                       onClick={() => navigate({ name: 'collection', handle: sub.handle })}
                     >
-                      <span className="zc-multi-card__icon" aria-hidden="true">
-                        <CategoryIcon name={sub.icon} />
+                      <span className="zc-subject-card__tag">{sub.badge}</span>
+                      <div className="zc-subject-card__visual">
+                        <span className="zc-subject-card__orbit" aria-hidden="true" />
+                        <div className="zc-subject-card__frame">
+                          <img src={sub.image} alt={sub.imageAlt} loading="lazy" />
+                        </div>
+                        <span className="zc-subject-card__badge-icon" aria-hidden="true">
+                          <CategoryIcon name={sub.icon} />
+                        </span>
+                      </div>
+                      <h3 className="zc-subject-card__title">{sub.title}</h3>
+                      <p className="zc-subject-card__text">{sub.text}</p>
+                      <span className="zc-subject-card__cta">
+                        <span>{sub.linkLabel}</span>
+                        <span className="zc-subject-card__arrow" aria-hidden="true">→</span>
                       </span>
-                      <h3 className="zc-multi-card__title">{sub.title}</h3>
-                      <p className="zc-multi-card__text">{sub.text}</p>
-                      <span className="zc-multi-card__link">{sub.linkLabel} →</span>
                     </button>
                   ))}
                 </div>
-                <div style={{ textAlign: 'center', marginTop: 34 }}>
+                <div style={{ textAlign: 'center', marginTop: 38 }}>
                   <button
                     type="button"
                     className="zc-btn"
