@@ -297,6 +297,7 @@ export interface OrderTrackingDetails {
 export interface CustomerUser {
   id: string;
   email: string;
+  fullName?: string;
 }
 
 export interface CustomerOrderSummary {
@@ -377,6 +378,24 @@ export interface ContactMessageRecord {
   email: string;
   subject: string;
   message: string;
+  createdAt: string;
+}
+
+export interface AdminCustomerRecord {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  hasAccount: boolean;
+  orderCount: number;
+  totalSpent: number;
+  lastOrderAt: string | null;
+  createdAt: string;
+}
+
+export interface NewsletterSubscriberRecord {
+  id: string;
+  email: string;
   createdAt: string;
 }
 

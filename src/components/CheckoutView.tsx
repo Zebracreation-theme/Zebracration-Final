@@ -3,10 +3,11 @@ import type { FormEvent } from 'react';
 import { ArrowLeft, CreditCard, Lock, ShieldCheck, Wallet } from 'lucide-react';
 import { storefrontApi } from '../lib/api';
 import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
-import type { CartItem, CheckoutQuote, PaymentMethod } from '../types/store';
+import type { CartItem, CheckoutQuote, CustomerUser, PaymentMethod } from '../types/store';
 
 interface CheckoutViewProps {
   cart: CartItem[];
+  customerUser?: CustomerUser | null;
   onBack: () => void;
   onOrderCreated: (orderNumber: string, email: string) => void;
   onClearCart: () => void;
@@ -35,12 +36,13 @@ function isAllowedPaymentRedirect(urlString: string): boolean {
 
 export function CheckoutView({
   cart,
+  customerUser,
   onBack,
   onOrderCreated,
   onClearCart,
 }: CheckoutViewProps) {
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
+  const [fullName, setFullName] = useState(customerUser?.fullName ?? '');
+  const [email, setEmail] = useState(customerUser?.email ?? '');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('');

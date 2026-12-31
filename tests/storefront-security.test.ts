@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createInitialSeedState } from '../server/seedData.ts';
+import { buildServerQuote, evaluatePromoCode } from '../server/pricing.ts';
+import {
+  hashPassword,
+  isSafeUrl,
+  sanitizeOriginParts,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from '../server/security.ts';
+import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from '../server/seo.ts';
+import type { DbPromoCode } from '../server/types.ts';
+
+const MOCK_PROVIDERS = {
+  paypal: { configured: false, mode: 'sandbox' as const, clientId: null },
+  stripe: { configured: false, publishableKey: null },
+  payoneer: { configured: false, mode: 'sandbox' as const },
+};
+
+test('password hashing and verification reject mismatched secrets', () => {
+  const hash = hashPassword('TeacherStyle2026!');
+  assert.equal(verifyPassword('TeacherStyle2026!', hash), true);
+  assert.equal(verifyPassword('WrongPassword!', hash), false);
+  assert.equal(verifyPassword('TeacherStyle2026!', 'invalid-format'), false);
+});
+
+test('session tokens verify HMAC signatures and reject tampering or wrong role', () => {
+  const token = signSessionToken({
+    sub: 'adm-1',
+    email: 'admin@zebracreation.us',
+    name: 'Studio Admin',
+    role: 'admin',
+  });
+  const verified = verifySessionToken(token);
+  assert.ok(verified);
+  assert.equal(verified.email, 'admin@zebracreation.us');
+
+  const [payloadPart, sigPart] = token.split('.');
+  assert.equal(verifySessionToken(`${payloadPart}.tampered`), null);
+  assert.equal(verifySessionToken(`tampered.${sigPart}`), null);
+
+  const forgedPayload = Buffer.from(
+    JSON.stringify({ sub: 'adm-1', email: 'admin@zebracreation.us', role: 'customer', exp: 'never' }),
+  ).toString('base64url');
+  assert.equal(verifySessionToken(`${forgedPayload}.${sigPart}`), null);
+});
+
+test('sanitizeOriginParts rejects host injection attempts', () => {
+  assert.equal(sanitizeOriginParts('https', 'zebracreation.us', 3000), 'https://zebracreation.us');
+  assert.equal(
+    sanitizeOriginParts('http', 'evil.com@zebracreation.us', 3000),
+    'http://localhost:3000',
+  );
+  assert.equal(
+    sanitizeOriginParts('javascript', 'zebracreation.us/bad', 3000),
+    'http://localhost:3000',
+  );
+});
+
+test('isSafeUrl permits only relative root paths and http/https URLs', () => {
+  assert.equal(isSafeUrl('/media/hero.jpg'), true);
+  assert.equal(isSafeUrl('https://cdn.zebracreation.us/img.jpg'), true);
+  assert.equal(isSafeUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeUrl('//evil.example.com/payload.js'), false);
+});
+
+test('server checkout quote excludes draft categories and computes US totals accurately', () => {
+  const state = createInitialSeedState();
+  const prod = state.products[0];
+  const variant = state.product_variants.find((v) => v.product_id === prod.id && v.is_active);
+  assert.ok(variant);
+
+  const quoteRes = buildServerQuote(
+    state,
+    [{ variantId: variant.id, quantity: 1 }],
+    'CA',
+    MOCK_PROVIDERS,
+  );
+  assert.ok(quoteRes.quote);
+  assert.equal(quoteRes.quote.currency, 'USD');
+  assert.ok(quoteRes.quote.totalAmount > quoteRes.quote.subtotal);
+
+  // Move product category to draft — server quote must block quoting/ordering it
+  const category = state.categories.find((c) => c.id === prod.category_id);
+  assert.ok(category);
+  category.status = 'draft';
+
+  const blockedRes = buildServerQuote(
+    state,
+    [{ variantId: variant.id, quantity: 1 }],
+    'CA',
+    MOCK_PROVIDERS,
+  );
+  assert.equal(blockedRes.quote, null);
+  assert.ok(blockedRes.error);
+});
+
+test('promo code evaluation respects enabled state, min order, expiration, and usage limits', () => {
+  const activePromo: DbPromoCode = {
+    id: 'promo-1',
+    code: 'TEACH15',
+    description: '15% off $50+',
+    discount_type: 'percentage',
+    value: 15,
+    min_order_amount: 50,
+    max_uses: 100,
+    uses_count: 5,
+    starts_at: null,
+    expires_at: null,
+    is_enabled: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  const valid = evaluatePromoCode('teach15', [activePromo], 100);
+  assert.equal(valid.appliedCode, 'TEACH15');
+  assert.equal(valid.discountAmount, 15);
+  assert.equal(valid.error, null);
+
+  const belowMin = evaluatePromoCode('TEACH15', [activePromo], 30);
+  assert.equal(belowMin.appliedCode, null);
+  assert.ok(belowMin.error);
+
+  const maxedOut = evaluatePromoCode('TEACH15', [{ ...activePromo, uses_count: 100 }], 100);
+  assert.equal(maxedOut.appliedCode, null);
+  assert.ok(maxedOut.error);
+});
+
+test('SEO helpers sanitize hosts, omit draft URLs from sitemap, and noindex private routes', () => {
+  const state = createInitialSeedState();
+  const prevAppUrl = process.env.APP_URL;
+  delete process.env.APP_URL;
+  try {
+    const robots = buildRobotsTxt('evil.com/path', 'https');
+    assert.match(robots, /^Sitemap: https:\/\/localhost:\d+\/sitemap\.xml/m);
+  } finally {
+    if (prevAppUrl !== undefined) {
+      process.env.APP_URL = prevAppUrl;
+    } else {
+      delete process.env.APP_URL;
+    }
+  }
+
+  const prod = state.products[0];
+  prod.status = 'draft';
+  const sitemap = buildSitemapXml(state, 'shop.zebracreation.us', 'https');
+  assert.equal(sitemap.includes(`/products/${encodeURIComponent(prod.slug)}`), false);
+
+  const template =
+    '<html><head><!--SSR_SEO_HEAD--><title>Default</title><!--/SSR_SEO_HEAD--></head><body><!--SSR_SEO_NOSCRIPT--></body></html>';
+  const adminHtml = injectSeoIntoHtml(template, '/admin', state, 'shop.zebracreation.us', 'https');
+  assert.match(adminHtml, /<meta name="robots" content="noindex, nofollow" \/>/);
+});

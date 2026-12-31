@@ -357,6 +357,11 @@ export async function deleteCategoryById(id: string): Promise<boolean> {
   return withStoreLock((state) => {
     const before = state.categories.length;
     state.categories = state.categories.filter((c) => c.id !== id);
+    for (const p of state.products) {
+      if (p.category_id === id) {
+        p.category_id = '';
+      }
+    }
     return state.categories.length < before;
   });
 }
@@ -875,17 +880,83 @@ export async function saveContactMessage(msg: Omit<DbContactMessage, 'id' | 'cre
   });
 }
 
-export async function getOrdersForCustomer(userId: string): Promise<Array<DbOrder & { items: DbOrderItem[] }>> {
+export async function deleteNewsletterSubscriberById(id: string): Promise<boolean> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data: orders, error: ordersErr } = await sb
+    const { error } = await sb.from('newsletter_subscribers').delete().eq('id', id);
+    assertNoDbError('newsletter_subscribers (delete)', error);
+    return true;
+  }
+  return withStoreLock((state) => {
+    const before = state.newsletter_subscribers.length;
+    state.newsletter_subscribers = state.newsletter_subscribers.filter((s) => s.id !== id);
+    return state.newsletter_subscribers.length < before;
+  });
+}
+
+export async function updateCustomerProfileName(
+  userId: string,
+  email: string,
+  fullName: string,
+): Promise<void> {
+  const cleanEmail = email.toLowerCase().trim();
+  const cleanName = fullName.trim();
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    await sb.auth.admin.updateUserById(userId, { user_metadata: { full_name: cleanName } });
+    const { error } = await sb
+      .from('customers')
+      .update({ full_name: cleanName, updated_at: now })
+      .eq('email', cleanEmail);
+    assertNoDbError('customers (update name)', error);
+    return;
+  }
+  await withStoreLock((state) => {
+    const cust = state.customers.find(
+      (c) => c.user_id === userId || c.email.toLowerCase() === cleanEmail,
+    );
+    if (cust) {
+      cust.full_name = cleanName;
+      cust.updated_at = now;
+    }
+  });
+}
+
+export async function getOrdersForCustomer(
+  userId: string,
+  verifiedEmail?: string | null,
+): Promise<Array<DbOrder & { items: DbOrderItem[] }>> {
+  const cleanEmail = verifiedEmail?.trim().toLowerCase() || null;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const byUidRes = await sb
       .from('orders')
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: false });
-    assertNoDbError('orders (customer lookup)', ordersErr);
+    assertNoDbError('orders (customer lookup)', byUidRes.error);
 
-    const safeOrders = (orders ?? []) as DbOrder[];
+    const seen = new Map<string, DbOrder>();
+    for (const row of (byUidRes.data ?? []) as DbOrder[]) {
+      seen.set(row.id, row);
+    }
+
+    if (cleanEmail) {
+      const byEmailRes = await sb
+        .from('orders')
+        .select('*')
+        .eq('customer_email', cleanEmail)
+        .order('created_at', { ascending: false });
+      assertNoDbError('orders (customer email lookup)', byEmailRes.error);
+      for (const row of (byEmailRes.data ?? []) as DbOrder[]) {
+        if (!seen.has(row.id)) seen.set(row.id, row);
+      }
+    }
+
+    const safeOrders = Array.from(seen.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
     if (safeOrders.length === 0) return [];
 
     const orderIds = safeOrders.map((o) => o.id);
@@ -903,7 +974,7 @@ export async function getOrdersForCustomer(userId: string): Promise<Array<DbOrde
   }
   const state = await ensureLocalState();
   return state.orders
-    .filter((o) => o.user_id === userId)
+    .filter((o) => o.user_id === userId || (cleanEmail !== null && o.customer_email.toLowerCase() === cleanEmail))
     .map((o) => ({
       ...normalizeOrder(o),
       items: state.order_items.filter((i) => i.order_id === o.id).map(normalizeOrderItem),
@@ -1249,4 +1320,64 @@ export async function incrementPromoCodeUse(code: string): Promise<void> {
     }
   });
 }
+
+const PRODUCT_MEDIA_BUCKET = 'product-media';
+
+export async function uploadMediaAsset(params: {
+  buffer: Buffer;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif';
+  fileName: string;
+}): Promise<{ url: string; storage: 'supabase' | 'local' }> {
+  const extByMime: Record<typeof params.mimeType, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/avif': 'avif',
+  };
+  const baseStem = params.fileName
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48) || 'product';
+  const uniqueName = `${baseStem}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${extByMime[params.mimeType]}`;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data: existingBucket, error: bucketErr } = await sb.storage.getBucket(PRODUCT_MEDIA_BUCKET);
+    if (bucketErr || !existingBucket) {
+      const { error: createErr } = await sb.storage.createBucket(PRODUCT_MEDIA_BUCKET, {
+        public: true,
+        fileSizeLimit: 5 * 1024 * 1024,
+        allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
+      });
+      if (createErr && !createErr.message.toLowerCase().includes('already exists')) {
+        throw new Error(`Unable to initialize media storage bucket: ${createErr.message}`);
+      }
+    }
+    const objectPath = `catalog/${uniqueName}`;
+    const { error: uploadErr } = await sb.storage
+      .from(PRODUCT_MEDIA_BUCKET)
+      .upload(objectPath, params.buffer, {
+        contentType: params.mimeType,
+        cacheControl: '31536000',
+        upsert: false,
+      });
+    if (uploadErr) {
+      throw new Error(`Supabase media upload failed: ${uploadErr.message}`);
+    }
+    const { data: urlData } = sb.storage.from(PRODUCT_MEDIA_BUCKET).getPublicUrl(objectPath);
+    if (!urlData?.publicUrl) {
+      throw new Error('Supabase Storage did not return a public media URL.');
+    }
+    return { url: urlData.publicUrl, storage: 'supabase' };
+  }
+
+  const uploadDir = path.resolve(process.cwd(), 'src/assets/images/uploads');
+  await fs.mkdir(uploadDir, { recursive: true });
+  await fs.writeFile(path.join(uploadDir, uniqueName), params.buffer);
+  return { url: `/media/uploads/${uniqueName}`, storage: 'local' };
+}
+
 

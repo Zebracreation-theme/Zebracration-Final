@@ -28,5 +28,8 @@ jobs:
       - name: Type-check server
         run: bunx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --allowImportingTsExtensions --types node server.ts
 
+      - name: Run unit & security tests
+        run: bun run test
+
       - name: Build production bundle
         run: bun run build

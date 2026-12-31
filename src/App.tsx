@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowLeft,
@@ -32,11 +32,18 @@ import { CartDrawer } from './components/CartDrawer';
 import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { SearchModal } from './components/SearchModal';
 import { SizeGuideModal } from './components/SizeGuideModal';
-import { CheckoutView } from './components/CheckoutView';
-import { AdminDashboard } from './components/AdminDashboard';
-import { CustomerAccountView } from './components/CustomerAccountView';
 import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { GeoBlockedBanner } from './components/GeoBlockedBanner';
+
+const CheckoutView = lazy(() =>
+  import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView })),
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+);
+const CustomerAccountView = lazy(() =>
+  import('./components/CustomerAccountView').then((m) => ({ default: m.CustomerAccountView })),
+);
 import type {
   AppView,
   CartItem,
@@ -634,7 +641,7 @@ export function App() {
                 />
                 <div className="zc-hero__overlay" aria-hidden="true" />
                 <div className="zc-hero__box">
-                  <p className="zc-eyebrow">Zebra Creation &nbsp;/&nbsp; The Teacher Edit</p>
+                  <p className="zc-eyebrow">Zebra Creation</p>
                   <h1 className="zc-heading zc-hero__title">Wear Your Subject. Own Your Style.</h1>
                   <p className="zc-hero__text">
                     Explore expressive teacher dresses, subject-inspired prints and everyday pieces
@@ -1382,7 +1389,21 @@ export function App() {
                       >
                         {!selectedVariant || selectedVariant.stock <= 0
                           ? 'Out of Stock'
-                          : `Add to Bag — ${formatUsd(activeProduct.price)}`}
+                          : `Add to Bag — ${formatUsd(
+                              selectedVariant
+                                ? activeProduct.discountSavings > 0 && activeProduct.regularPrice > 0
+                                  ? Math.max(
+                                      0,
+                                      Math.round(
+                                        (selectedVariant.regularPrice -
+                                          (activeProduct.discountSavings / activeProduct.regularPrice) *
+                                            selectedVariant.regularPrice) *
+                                          100,
+                                      ) / 100,
+                                    )
+                                  : selectedVariant.salePrice ?? selectedVariant.regularPrice
+                                : activeProduct.price,
+                            )}`}
                       </button>
                       <button
                         type="button"
@@ -1488,15 +1509,26 @@ export function App() {
         )}
 
         {view.name === 'checkout' && (
-          <CheckoutView
-            cart={cart}
-            onBack={() => navigate({ name: 'collection', handle: 'all' })}
-            onClearCart={() => setCart([])}
-            onOrderCreated={(orderNumber, email) => {
-              loadCatalog();
-              navigate({ name: 'order-confirmation', orderNumber, email });
-            }}
-          />
+          <Suspense
+            fallback={
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container" style={{ textAlign: 'center', color: 'var(--zc-muted)' }}>
+                  Loading secure US checkout...
+                </div>
+              </section>
+            }
+          >
+            <CheckoutView
+              cart={cart}
+              customerUser={customerUser}
+              onBack={() => navigate({ name: 'collection', handle: 'all' })}
+              onClearCart={() => setCart([])}
+              onOrderCreated={(orderNumber, email) => {
+                loadCatalog();
+                navigate({ name: 'order-confirmation', orderNumber, email });
+              }}
+            />
+          </Suspense>
         )}
 
         {view.name === 'order-confirmation' && (
@@ -1556,21 +1588,41 @@ export function App() {
         )}
 
         {view.name === 'account' && (
-          <CustomerAccountView
-            supabaseConfigured={supabaseConfigured}
-            customerUser={customerUser}
-            onCustomerAuthChange={setCustomerUser}
-            onNavigateContact={() => navigate({ name: 'contact' })}
-            onNavigateShop={() => navigate({ name: 'collection', handle: 'all' })}
-            prefillOrderNumber={trackPrefillOrderNumber}
-          />
+          <Suspense
+            fallback={
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container" style={{ textAlign: 'center', color: 'var(--zc-muted)' }}>
+                  Loading customer account...
+                </div>
+              </section>
+            }
+          >
+            <CustomerAccountView
+              supabaseConfigured={supabaseConfigured}
+              customerUser={customerUser}
+              onCustomerAuthChange={setCustomerUser}
+              onNavigateContact={() => navigate({ name: 'contact' })}
+              onNavigateShop={() => navigate({ name: 'collection', handle: 'all' })}
+              prefillOrderNumber={trackPrefillOrderNumber}
+            />
+          </Suspense>
         )}
 
         {view.name === 'admin' && (
-          <AdminDashboard
-            onBackToStore={() => navigate({ name: 'home' })}
-            onCatalogChanged={loadCatalog}
-          />
+          <Suspense
+            fallback={
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container" style={{ textAlign: 'center', color: 'var(--zc-muted)' }}>
+                  Loading store management...
+                </div>
+              </section>
+            }
+          >
+            <AdminDashboard
+              onBackToStore={() => navigate({ name: 'home' })}
+              onCatalogChanged={loadCatalog}
+            />
+          </Suspense>
         )}
 
         {view.name === 'contact' && (

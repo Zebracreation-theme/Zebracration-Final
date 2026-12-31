@@ -1,4 +1,4 @@
-import { escapeHtml, escapeXml } from './security.ts';
+import { escapeHtml, escapeXml, sanitizeOriginParts } from './security.ts';
 import { hydrateCategory, hydrateProduct } from './pricing.ts';
 import type { LocalStoreState } from './types.ts';
 
@@ -7,9 +7,7 @@ function resolveBaseUrl(reqHost: string | undefined, proto: string | undefined):
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured.replace(/\/+$/, '');
   }
-  const scheme = proto === 'https' ? 'https' : 'http';
-  const host = reqHost || 'localhost:3000';
-  return `${scheme}://${host}`;
+  return sanitizeOriginParts(proto, reqHost, Number(process.env.PORT) || 3000);
 }
 
 export function buildRobotsTxt(reqHost?: string, proto?: string): string {

@@ -15,6 +15,7 @@ import {
   deleteCategoryById,
   deleteContactMessageById,
   deleteDiscountRuleById,
+  deleteNewsletterSubscriberById,
   deleteProductById,
   deleteProductReviewById,
   deletePromoCodeById,
@@ -37,8 +38,10 @@ import {
   saveNewsletterSubscriber,
   saveSettings,
   setVariantInventory,
+  updateCustomerProfileName,
   updateOrderRecord,
   updateProductStatus,
+  uploadMediaAsset,
   upsertCategory,
   upsertDiscountRule,
   upsertProductBundle,
@@ -83,9 +86,11 @@ import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
 import type { DbOrder, DbOrderItem, DbProductImage, DbProductReview, DbProductVariant, DbInventory } from './server/types.ts';
 import type {
+  AdminCustomerRecord,
   AdminReviewRecord,
   ContactMessageRecord,
   CustomerOrderSummary,
+  NewsletterSubscriberRecord,
   OrderTrackingCarrier,
   OrderTrackingDetails,
   OrderTrackingStep,
@@ -108,7 +113,12 @@ declare global {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  if (IS_PROD && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 16)) {
+    console.warn('WARNING: SESSION_SECRET is unset or shorter than 16 chars; local admin sessions will reset on restart.');
+  }
 
   // Serve product & editorial photography at clean, stable URLs used by SSR, sitemap & DB
   app.use('/media', express.static(path.resolve(process.cwd(), 'src/assets/images'), { maxAge: '7d' }));
@@ -116,7 +126,7 @@ async function startServer() {
   // Capture raw body for payment webhook HMAC verification
   app.use(
     express.json({
-      limit: '2mb',
+      limit: '8mb',
       verify: (req: express.Request, _res, buf) => {
         if (req.originalUrl.split('?')[0].toLowerCase().startsWith('/api/webhooks/')) {
           req.rawBody = Buffer.from(buf);
@@ -133,8 +143,8 @@ async function startServer() {
     next();
   });
 
-  // Never cache authentication or admin responses in intermediaries/browsers
-  app.use(['/api/auth', '/api/admin'], (_req, res, next) => {
+  // Never cache authentication, admin, or customer account responses in intermediaries/browsers
+  app.use(['/api/auth', '/api/admin', '/api/customer'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
@@ -282,6 +292,31 @@ async function startServer() {
       await incrementPromoCodeUse(match[1]);
     }
   }
+
+  // ---------------- Health & Readiness Probe ----------------
+
+  app.get('/api/health', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const state = await readStore();
+      res.json({
+        ok: true,
+        status: 'healthy',
+        storageMode: getStorageMode(),
+        supabaseConfigured: isSupabaseConfigured(),
+        productsCount: state.products.length,
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      res.status(503).json({
+        ok: false,
+        status: 'degraded',
+        storageMode: getStorageMode(),
+        supabaseConfigured: isSupabaseConfigured(),
+        timestamp: new Date().toISOString(),
+      });
+    }
+  });
 
   // ---------------- SEO Routes (Never geo-blocked) ----------------
 
@@ -1347,7 +1382,16 @@ async function startServer() {
         return;
       }
       res.status(201).json({
-        user: data.user ? { id: data.user.id, email: data.user.email } : null,
+        user: data.user
+          ? {
+              id: data.user.id,
+              email: data.user.email,
+              fullName:
+                typeof data.user.user_metadata?.full_name === 'string'
+                  ? data.user.user_metadata.full_name
+                  : parsed.data.fullName,
+            }
+          : null,
         token: data.session?.access_token ?? null,
         confirmationRequired: !data.session,
       });
@@ -1385,11 +1429,89 @@ async function startServer() {
       }
       res.json({
         token: data.session.access_token,
-        user: { id: data.user.id, email: data.user.email },
+        user: {
+          id: data.user.id,
+          email: data.user.email,
+          fullName:
+            typeof data.user.user_metadata?.full_name === 'string'
+              ? data.user.user_metadata.full_name
+              : undefined,
+        },
       });
     } catch (err) {
       console.error('Customer login error:', err);
       res.status(500).json({ error: 'Unable to sign in right now.' });
+    }
+  });
+
+  app.get('/api/auth/customer/me', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      res.json({
+        user: {
+          id: data.user.id,
+          email: data.user.email ?? '',
+          fullName:
+            typeof data.user.user_metadata?.full_name === 'string'
+              ? data.user.user_metadata.full_name
+              : undefined,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to verify customer session.' });
+    }
+  });
+
+  app.patch('/api/auth/customer/profile', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const schema = z.object({
+      fullName: z.string().trim().min(2, 'Please enter at least 2 characters.').max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile name.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id || !data.user.email) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      await updateCustomerProfileName(data.user.id, data.user.email, parsed.data.fullName);
+      res.json({
+        user: {
+          id: data.user.id,
+          email: data.user.email,
+          fullName: parsed.data.fullName,
+        },
+      });
+    } catch (err) {
+      console.error('Customer profile update error:', err);
+      res.status(500).json({ error: 'Unable to update your profile right now.' });
     }
   });
 
@@ -1410,7 +1532,9 @@ async function startServer() {
         res.status(401).json({ error: 'Invalid or expired session.' });
         return;
       }
-      const rawOrders = await getOrdersForCustomer(data.user.id);
+      const verifiedEmail =
+        data.user.email_confirmed_at && data.user.email ? data.user.email.toLowerCase() : null;
+      const rawOrders = await getOrdersForCustomer(data.user.id, verifiedEmail);
       const orders: CustomerOrderSummary[] = rawOrders.map((order) => ({
         id: order.id,
         orderNumber: order.order_number,
@@ -1454,12 +1578,18 @@ async function startServer() {
         return;
       }
       const orderNumber = String(req.params.orderNumber || '').trim().toUpperCase();
-      if (!orderNumber) {
-        res.status(400).json({ error: 'Order number is required.' });
+      if (!orderNumber || !/^[A-Z0-9-]+$/.test(orderNumber)) {
+        res.status(400).json({ error: 'Valid order number is required.' });
         return;
       }
       const found = await findOrderWithItemsByNumber(orderNumber);
-      if (!found || found.order.user_id !== data.user.id) {
+      const emailVerified = Boolean(data.user.email_confirmed_at && data.user.email);
+      const ownsOrder =
+        Boolean(found) &&
+        (found!.order.user_id === data.user.id ||
+          (emailVerified &&
+            found!.order.customer_email.toLowerCase() === data.user.email!.toLowerCase()));
+      if (!found || !ownsOrder) {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
@@ -2425,6 +2555,131 @@ async function startServer() {
     }
   });
 
+  // Admin Media Upload (Supabase Storage `product-media` bucket or local `/media/uploads/`)
+  const mediaUploadSchema = z.object({
+    fileName: z.string().trim().min(1).max(160),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/avif']),
+    dataBase64: z.string().min(16).max(7_500_000),
+  });
+
+  function matchesImageSignature(
+    buf: Buffer,
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif',
+  ): boolean {
+    if (buf.length < 12) return false;
+    if (mimeType === 'image/jpeg') {
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    }
+    if (mimeType === 'image/webp') {
+      return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    }
+    if (mimeType === 'image/avif') {
+      return buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    }
+    return false;
+  }
+
+  app.post('/api/admin/media/upload', requireAdmin, async (req, res) => {
+    const parsed = mediaUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please upload a valid JPEG, PNG, WebP, or AVIF image.' });
+      return;
+    }
+    try {
+      const cleanedB64 = parsed.data.dataBase64.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, '').trim();
+      const buffer = Buffer.from(cleanedB64, 'base64');
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Image size must be under 5 MB.' });
+        return;
+      }
+      if (!matchesImageSignature(buffer, parsed.data.mimeType)) {
+        res.status(400).json({ error: 'Uploaded file signature does not match the declared image type.' });
+        return;
+      }
+      const uploaded = await uploadMediaAsset({
+        buffer,
+        mimeType: parsed.data.mimeType,
+        fileName: parsed.data.fileName,
+      });
+      res.status(201).json(uploaded);
+    } catch (err) {
+      console.error('Admin media upload error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to upload image.' });
+    }
+  });
+
+  // Admin Customers & Newsletter Subscribers
+  app.get('/api/admin/customers', requireAdmin, async (_req, res) => {
+    try {
+      const state = await readStore();
+      const statsByEmail = new Map<string, { count: number; totalSpent: number; lastOrderAt: string | null }>();
+      for (const order of state.orders) {
+        const key = order.customer_email.toLowerCase();
+        const current = statsByEmail.get(key) ?? { count: 0, totalSpent: 0, lastOrderAt: null };
+        current.count += 1;
+        if (order.payment_status === 'paid') {
+          current.totalSpent = Math.round((current.totalSpent + Number(order.total_amount)) * 100) / 100;
+        }
+        if (!current.lastOrderAt || new Date(order.created_at) > new Date(current.lastOrderAt)) {
+          current.lastOrderAt = order.created_at;
+        }
+        statsByEmail.set(key, current);
+      }
+
+      const customers: AdminCustomerRecord[] = [...state.customers]
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+        .map((c) => {
+          const stats = statsByEmail.get(c.email.toLowerCase()) ?? {
+            count: 0,
+            totalSpent: 0,
+            lastOrderAt: null,
+          };
+          return {
+            id: c.id,
+            fullName: c.full_name,
+            email: c.email,
+            phone: c.phone || '',
+            hasAccount: Boolean(c.user_id),
+            orderCount: stats.count,
+            totalSpent: stats.totalSpent,
+            lastOrderAt: stats.lastOrderAt,
+            createdAt: c.created_at,
+          };
+        });
+
+      const subscribers: NewsletterSubscriberRecord[] = [...state.newsletter_subscribers]
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((s) => ({
+          id: s.id,
+          email: s.email,
+          createdAt: s.created_at,
+        }));
+
+      res.json({ customers, subscribers });
+    } catch (err) {
+      console.error('Admin customers GET error:', err);
+      res.status(500).json({ error: 'Unable to load customer records.' });
+    }
+  });
+
+  app.delete('/api/admin/subscribers/:id', requireAdmin, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Subscriber ID is required.' });
+        return;
+      }
+      await deleteNewsletterSubscriberById(id);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin subscriber DELETE error:', err);
+      res.status(500).json({ error: 'Unable to remove subscriber.' });
+    }
+  });
+
   // Admin Orders Management
   app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
     const state = await readStore();
@@ -2487,8 +2742,13 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid order update.' });
       return;
     }
-    const patch: Partial<Pick<DbOrder, 'order_status' | 'tracking_number' | 'notes'>> = {};
-    if (parsed.data.orderStatus) patch.order_status = parsed.data.orderStatus;
+    const patch: Partial<Pick<DbOrder, 'order_status' | 'payment_status' | 'tracking_number' | 'notes'>> = {};
+    if (parsed.data.orderStatus) {
+      patch.order_status = parsed.data.orderStatus;
+      if (parsed.data.orderStatus === 'Refunded') {
+        patch.payment_status = 'refunded';
+      }
+    }
     if (parsed.data.trackingNumber !== undefined) patch.tracking_number = parsed.data.trackingNumber;
     if (parsed.data.notes !== undefined) patch.notes = parsed.data.notes;
     const updated = await updateOrderRecord(String(req.params.id), patch);
@@ -2496,7 +2756,7 @@ async function startServer() {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    res.json({ ok: true, orderStatus: updated.order_status });
+    res.json({ ok: true, orderStatus: updated.order_status, paymentStatus: updated.payment_status });
   });
 
   // Admin Store Settings
@@ -2589,7 +2849,14 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      }),
+    );
+    app.use(express.static(distDir, { index: false, maxAge: '1d' }));
 
     app.use(async (req, res) => {
       if (req.path.startsWith('/api/')) {
@@ -2602,6 +2869,7 @@ async function startServer() {
         const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
         const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
         const html = injectSeoIntoHtml(rawTemplate, req.path, state, host, proto);
+        res.setHeader('Cache-Control', 'no-cache');
         res.status(200).type('html').send(html);
       } catch {
         res.status(500).send('Application unavailable.');

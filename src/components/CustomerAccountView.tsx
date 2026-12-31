@@ -64,6 +64,9 @@ export function CustomerAccountView({
   const [orders, setOrders] = useState<CustomerOrderSummary[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [profileNameDraft, setProfileNameDraft] = useState(customerUser?.fullName ?? '');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<string | null>(null);
 
   // Order Tracking Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -77,6 +80,13 @@ export function CustomerAccountView({
   useEffect(() => {
     if (prefillOrderNumber) setLookupNumber(prefillOrderNumber);
   }, [prefillOrderNumber]);
+
+  useEffect(() => {
+    setProfileNameDraft(customerUser?.fullName ?? '');
+    if (customerUser?.email && !lookupEmail) {
+      setLookupEmail(customerUser.email);
+    }
+  }, [customerUser, lookupEmail]);
 
   const loadCustomerOrders = useCallback(async () => {
     if (!customerUser || !supabaseConfigured) return;
@@ -230,6 +240,23 @@ export function CustomerAccountView({
     setRefreshSource(null);
   };
 
+  const handleSaveProfileName = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customerUser || profileNameDraft.trim().length < 2) return;
+    setProfileSaving(true);
+    setProfileMsg(null);
+    setOrdersError(null);
+    try {
+      const res = await customerApi.updateProfile(profileNameDraft.trim());
+      onCustomerAuthChange(res.user);
+      setProfileMsg('Profile name updated.');
+    } catch (err) {
+      setOrdersError(err instanceof Error ? err.message : 'Unable to update profile.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   return (
     <section className="zc-section zc-scheme-paper">
       <div className="zc-container" style={{ maxWidth: 1120 }}>
@@ -261,7 +288,10 @@ export function CustomerAccountView({
                       Order History
                     </h2>
                     <p className="zc-track-note" style={{ marginTop: 4 }}>
-                      Signed in as <strong>{customerUser.email}</strong>
+                      Signed in as{' '}
+                      <strong>
+                        {customerUser.fullName ? `${customerUser.fullName} (${customerUser.email})` : customerUser.email}
+                      </strong>
                     </p>
                   </div>
                   <button
@@ -274,6 +304,35 @@ export function CustomerAccountView({
                     <span>Refresh</span>
                   </button>
                 </div>
+
+                <form
+                  onSubmit={(e) => void handleSaveProfileName(e)}
+                  style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 16, flexWrap: 'wrap' }}
+                >
+                  <input
+                    type="text"
+                    className="zc-input"
+                    aria-label="Account display name"
+                    placeholder="Your full name"
+                    minLength={2}
+                    maxLength={120}
+                    style={{ flex: '1 1 200px' }}
+                    value={profileNameDraft}
+                    onChange={(e) => setProfileNameDraft(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="zc-btn zc-btn--secondary zc-btn--sm"
+                    disabled={profileSaving || profileNameDraft.trim().length < 2}
+                  >
+                    {profileSaving ? 'Saving...' : 'Save Name'}
+                  </button>
+                  {profileMsg && (
+                    <span style={{ fontSize: '0.82rem', color: 'var(--zc-primary)', fontWeight: 600 }}>
+                      {profileMsg}
+                    </span>
+                  )}
+                </form>
 
                 {ordersError && (
                   <div className="zc-alert zc-alert--error" role="alert">

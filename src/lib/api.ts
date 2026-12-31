@@ -1,4 +1,5 @@
 import type {
+  AdminCustomerRecord,
   AdminOverview,
   AdminReviewRecord,
   CategoryRecord,
@@ -8,6 +9,7 @@ import type {
   CustomerUser,
   DiscountRule,
   FitFeedback,
+  NewsletterSubscriberRecord,
   OrderRecord,
   OrderStatus,
   OrderTrackingDetails,
@@ -210,6 +212,13 @@ export const customerApi = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  me: () => apiFetch<{ user: CustomerUser }>('/api/auth/customer/me', {}, 'customer'),
+  updateProfile: (fullName: string) =>
+    apiFetch<{ user: CustomerUser }>(
+      '/api/auth/customer/profile',
+      { method: 'PATCH', body: JSON.stringify({ fullName }) },
+      'customer',
+    ),
   getOrders: () =>
     apiFetch<{ orders: CustomerOrderSummary[] }>('/api/customer/orders', {}, 'customer'),
   trackOrder: (orderNumber: string) =>
@@ -321,11 +330,49 @@ export const adminApi = {
     ),
   getOrders: () => apiFetch<{ orders: OrderRecord[] }>('/api/admin/orders', {}, 'admin'),
   updateOrder: (id: string, patch: { orderStatus?: OrderStatus; trackingNumber?: string | null; notes?: string }) =>
-    apiFetch<{ ok: boolean; orderStatus: OrderStatus }>(
+    apiFetch<{ ok: boolean; orderStatus: OrderStatus; paymentStatus?: string }>(
       `/api/admin/orders/${encodeURIComponent(id)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
       'admin',
     ),
+  getCustomers: () =>
+    apiFetch<{
+      customers: AdminCustomerRecord[];
+      subscribers: NewsletterSubscriberRecord[];
+    }>('/api/admin/customers', {}, 'admin'),
+  deleteSubscriber: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/subscribers/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'admin',
+    ),
+  uploadMedia: async (file: File): Promise<{ url: string; storage: 'supabase' | 'local' }> => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
+    if (!allowedTypes.includes(file.type)) {
+      throw new Error('Only JPEG, PNG, WebP, or AVIF images are supported.');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('Image size must be 5 MB or smaller.');
+    }
+    const dataBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Unable to read image file.'));
+      reader.readAsDataURL(file);
+    });
+    return apiFetch<{ url: string; storage: 'supabase' | 'local' }>(
+      '/api/admin/media/upload',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type,
+          dataBase64,
+        }),
+      },
+      'admin',
+    );
+  },
   getSettings: () => apiFetch<{ settings: StoreSettings }>('/api/admin/settings', {}, 'admin'),
   saveSettings: (payload: Omit<StoreSettings, 'id' | 'currency' | 'countryOnly' | 'stateTaxRates'>) =>
     apiFetch<{ ok: boolean }>(

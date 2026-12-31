@@ -18,17 +18,22 @@ import {
   Star,
   Tag,
   Trash2,
+  Upload,
+  Users,
 } from 'lucide-react';
 import { adminApi, getAdminToken, setAdminToken } from '../lib/api';
 import { formatUsd } from '../lib/usStates';
 import { AdminPromoCodesPanel } from './AdminPromoCodesPanel';
 import { AdminMessagesPanel, AdminReviewsPanel } from './AdminModerationPanels';
+import { AdminCustomersPanel } from './AdminCustomersPanel';
 import type {
+  AdminCustomerRecord,
   AdminOverview,
   AdminReviewRecord,
   CategoryRecord,
   ContactMessageRecord,
   DiscountRule,
+  NewsletterSubscriberRecord,
   OrderRecord,
   OrderStatus,
   Product,
@@ -49,6 +54,7 @@ type AdminTab =
   | 'inventory'
   | 'discounts'
   | 'orders'
+  | 'customers'
   | 'reviews'
   | 'messages'
   | 'settings';
@@ -96,8 +102,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [promos, setPromos] = useState<PromoCode[]>([]);
   const [reviews, setReviews] = useState<AdminReviewRecord[]>([]);
   const [messages, setMessages] = useState<ContactMessageRecord[]>([]);
+  const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
+  const [subscribers, setSubscribers] = useState<NewsletterSubscriberRecord[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState<'product' | 'category' | null>(null);
 
   // Product editor state
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -148,9 +157,10 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
 
   // Inventory inline edits
   const [invDrafts, setInvDrafts] = useState<Record<string, { qty: string; threshold: string }>>({});
-  // Order tracking edits
+  // Order tracking & notes edits
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [trackingDraft, setTrackingDraft] = useState('');
+  const [notesDraft, setNotesDraft] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -182,7 +192,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const loadAll = async () => {
     setBusy(true);
     try {
-      const [ov, pr, ca, di, pm, rv, ms, or, st] = await Promise.all([
+      const [ov, pr, ca, di, pm, rv, ms, cu, or, st] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getProducts(),
         adminApi.getCategories(),
@@ -190,6 +200,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         adminApi.getPromos(),
         adminApi.getReviews(),
         adminApi.getMessages(),
+        adminApi.getCustomers(),
         adminApi.getOrders(),
         adminApi.getSettings(),
       ]);
@@ -200,8 +211,20 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setPromos(pm.promos);
       setReviews(rv.reviews);
       setMessages(ms.messages);
+      setCustomers(cu.customers);
+      setSubscribers(cu.subscribers);
       setOrders(or.orders);
       setSettings(st.settings);
+
+      setSelectedOrder((prev) => {
+        if (!prev) return null;
+        const fresh = or.orders.find((o) => o.id === prev.id) ?? null;
+        if (fresh) {
+          setTrackingDraft(fresh.trackingNumber ?? '');
+          setNotesDraft(fresh.notes ?? '');
+        }
+        return fresh;
+      });
 
       const drafts: Record<string, { qty: string; threshold: string }> = {};
       for (const p of pr.products) {
@@ -540,15 +563,44 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     }
   };
 
+  const handleUploadImageFile = async (file: File | undefined, target: 'product' | 'category') => {
+    if (!file) return;
+    setUploadingMedia(target);
+    try {
+      const res = await adminApi.uploadMedia(file);
+      if (target === 'product') {
+        setPGalleryText((prev) => {
+          const lines = prev
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          lines.push(res.url);
+          return lines.join('\n');
+        });
+      } else {
+        setCImg(res.url);
+      }
+      flash('ok', `Image uploaded (${res.storage === 'supabase' ? 'Supabase Storage' : 'Store Media'}).`);
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to upload image.');
+    } finally {
+      setUploadingMedia(null);
+    }
+  };
+
   // ---------------- Order Updates ----------------
 
   const handleUpdateOrderStatus = async (orderId: string, orderStatus: OrderStatus) => {
     try {
-      await adminApi.updateOrder(orderId, { orderStatus });
+      const res = await adminApi.updateOrder(orderId, { orderStatus });
       flash('ok', `Order status updated to ${orderStatus}.`);
       await loadAll();
       if (selectedOrder?.id === orderId) {
-        setSelectedOrder({ ...selectedOrder, orderStatus });
+        setSelectedOrder({
+          ...selectedOrder,
+          orderStatus,
+          paymentStatus: (res.paymentStatus as OrderRecord['paymentStatus']) ?? selectedOrder.paymentStatus,
+        });
       }
     } catch (err) {
       flash('error', err instanceof Error ? err.message : 'Unable to update order.');
@@ -562,6 +614,16 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       await loadAll();
     } catch (err) {
       flash('error', err instanceof Error ? err.message : 'Unable to save tracking number.');
+    }
+  };
+
+  const handleSaveOrderNotes = async (orderId: string) => {
+    try {
+      await adminApi.updateOrder(orderId, { notes: notesDraft.trim() });
+      flash('ok', 'Order notes saved.');
+      await loadAll();
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to save order notes.');
     }
   };
 
@@ -581,6 +643,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         supportEmail: settings.supportEmail,
       });
       flash('ok', 'Store settings saved.');
+      await loadAll();
       onCatalogChanged();
     } catch (err) {
       flash('error', err instanceof Error ? err.message : 'Unable to save settings.');
@@ -728,6 +791,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               ['inventory', 'Inventory', AlertTriangle],
               ['discounts', `Discounts (${discounts.length + promos.length})`, Percent],
               ['orders', `Orders (${orders.length})`, ShoppingBag],
+              ['customers', `Customers (${customers.length})`, Users],
               ['reviews', `Reviews (${reviews.length})`, Star],
               ['messages', `Messages (${messages.length})`, MessageSquare],
               ['settings', 'Settings', Settings],
@@ -948,8 +1012,45 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <input className="zc-input" value={pImageAlt} onChange={(e) => setPImageAlt(e.target.value)} />
                   </div>
                   <div className="zc-field zc-field--full">
-                    <label className="zc-label">Image Gallery URLs (one per line — first is primary)</label>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+                      <label className="zc-label" style={{ marginBottom: 0 }}>
+                        Image Gallery URLs (one per line — first is primary)
+                      </label>
+                      <label className="zc-btn zc-btn--secondary zc-btn--sm" style={{ cursor: 'pointer' }}>
+                        <Upload size={14} />
+                        <span>{uploadingMedia === 'product' ? 'Uploading...' : 'Upload Image'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/avif"
+                          style={{ display: 'none' }}
+                          disabled={uploadingMedia !== null}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleUploadImageFile(f, 'product');
+                          }}
+                        />
+                      </label>
+                    </div>
                     <textarea className="zc-textarea" style={{ minHeight: 74 }} required value={pGalleryText} onChange={(e) => setPGalleryText(e.target.value)} />
+                    {pGalleryText.trim() && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                        {pGalleryText
+                          .split('\n')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                          .slice(0, 6)
+                          .map((url, idx) => (
+                            <img
+                              key={`${url}-${idx}`}
+                              src={url}
+                              alt={`Preview ${idx + 1}`}
+                              className="zc-admin-thumb"
+                              style={{ width: 52, height: 64, objectFit: 'cover', borderRadius: 8 }}
+                            />
+                          ))}
+                      </div>
+                    )}
                   </div>
                   <div className="zc-field">
                     <label className="zc-label">Colors (comma-separated)</label>
@@ -1152,7 +1253,24 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 <input className="zc-input" placeholder="URL slug (optional)" value={cSlug} onChange={(e) => setCSlug(e.target.value)} />
                 <input className="zc-input" placeholder="Eyebrow label" value={cEyebrow} onChange={(e) => setCEyebrow(e.target.value)} />
                 <textarea className="zc-textarea" style={{ minHeight: 74 }} placeholder="Category description" value={cDesc} onChange={(e) => setCDesc(e.target.value)} />
-                <input className="zc-input" placeholder="Category image URL (optional)" value={cImg} onChange={(e) => setCImg(e.target.value)} />
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input className="zc-input" placeholder="Category image URL (optional)" value={cImg} onChange={(e) => setCImg(e.target.value)} />
+                  <label className="zc-btn zc-btn--secondary zc-btn--sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
+                    <Upload size={14} />
+                    <span>{uploadingMedia === 'category' ? 'Uploading...' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/avif"
+                      style={{ display: 'none' }}
+                      disabled={uploadingMedia !== null}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
+                        void handleUploadImageFile(f, 'category');
+                      }}
+                    />
+                  </label>
+                </div>
                 <input className="zc-input" placeholder="Image ALT text" value={cAlt} onChange={(e) => setCAlt(e.target.value)} />
                 <input className="zc-input" placeholder="SEO title" value={cSeoTitle} onChange={(e) => setCSeoTitle(e.target.value)} />
                 <input className="zc-input" placeholder="Meta description" value={cMetaDesc} onChange={(e) => setCMetaDesc(e.target.value)} />
@@ -1222,9 +1340,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                               type="button"
                               className="zc-icon-btn"
                               onClick={async () => {
-                                await adminApi.deleteCategory(c.id);
-                                await loadAll();
-                                onCatalogChanged();
+                                try {
+                                  await adminApi.deleteCategory(c.id);
+                                  flash('ok', `Deleted category "${c.name}".`);
+                                  await loadAll();
+                                  onCatalogChanged();
+                                } catch (err) {
+                                  flash('error', err instanceof Error ? err.message : 'Unable to delete category.');
+                                }
                               }}
                             >
                               <Trash2 size={15} />
@@ -1411,9 +1534,14 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                             type="button"
                             className="zc-icon-btn"
                             onClick={async () => {
-                              await adminApi.deleteDiscount(d.id);
-                              await loadAll();
-                              onCatalogChanged();
+                              try {
+                                await adminApi.deleteDiscount(d.id);
+                                flash('ok', `Deleted discount "${d.name}".`);
+                                await loadAll();
+                                onCatalogChanged();
+                              } catch (err) {
+                                flash('error', err instanceof Error ? err.message : 'Unable to delete discount.');
+                              }
                             }}
                           >
                             <Trash2 size={15} />
@@ -1429,6 +1557,16 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               <AdminPromoCodesPanel promos={promos} onReload={loadAll} onFlash={flash} />
             </div>
           </div>
+        )}
+
+        {/* CUSTOMERS & SUBSCRIBERS */}
+        {tab === 'customers' && (
+          <AdminCustomersPanel
+            customers={customers}
+            subscribers={subscribers}
+            onReload={loadAll}
+            onFlash={flash}
+          />
         )}
 
         {/* REVIEWS MODERATION */}
@@ -1470,6 +1608,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                           onClick={() => {
                             setSelectedOrder(o);
                             setTrackingDraft(o.trackingNumber ?? '');
+                            setNotesDraft(o.notes ?? '');
                           }}
                         >
                           <td><strong>{o.orderNumber}</strong></td>
@@ -1533,6 +1672,20 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     <button type="button" className="zc-btn zc-btn--secondary zc-btn--sm" onClick={() => handleSaveTracking(selectedOrder.id)}>
                       Save
                     </button>
+                  </div>
+                  <div className="zc-field">
+                    <label className="zc-label">Order Notes</label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="zc-input"
+                        placeholder="Internal studio notes or promo log"
+                        value={notesDraft}
+                        onChange={(e) => setNotesDraft(e.target.value)}
+                      />
+                      <button type="button" className="zc-btn zc-btn--secondary zc-btn--sm" onClick={() => handleSaveOrderNotes(selectedOrder.id)}>
+                        Save
+                      </button>
+                    </div>
                   </div>
                   <div style={{ borderTop: '1px solid var(--zc-line)', paddingTop: 12 }}>
                     {selectedOrder.items.map((i) => (
