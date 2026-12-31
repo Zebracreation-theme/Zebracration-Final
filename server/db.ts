@@ -12,6 +12,7 @@ import type {
   DbNewsletterSubscriber,
   DbOrder,
   DbOrderItem,
+  DbOrderInventoryReservation,
   DbPaymentTransaction,
   DbProduct,
   DbProductImage,
@@ -111,6 +112,7 @@ function normalizeInventory(inv: DbInventory): DbInventory {
   return {
     ...inv,
     quantity_available: Number(inv.quantity_available),
+    quantity_reserved: Number(inv.quantity_reserved ?? 0),
     low_stock_threshold: Number(inv.low_stock_threshold),
   };
 }
@@ -160,6 +162,11 @@ async function ensureLocalState(): Promise<LocalStoreState> {
     stateCache = {
       ...createInitialSeedState(),
       ...parsed,
+      inventory: (parsed.inventory ?? createInitialSeedState().inventory).map((inv) => ({
+        ...inv,
+        quantity_reserved: Number((inv as DbInventory).quantity_reserved ?? 0),
+      })),
+      order_inventory_reservations: (parsed.order_inventory_reservations ?? []) as DbOrderInventoryReservation[],
       store_settings: {
         ...createInitialSeedState().store_settings,
         ...(parsed.store_settings ?? {}),
@@ -192,6 +199,37 @@ export async function withStoreLock<T>(mutator: (state: LocalStoreState) => Prom
   writeQueue = next.catch(() => undefined);
   await next;
   return result;
+}
+
+function expireLocalReservationsInState(state: LocalStoreState, nowMs = Date.now()): number {
+  let expired = 0;
+  const now = new Date(nowMs).toISOString();
+  for (const reservation of state.order_inventory_reservations) {
+    if (reservation.status !== 'active' || new Date(reservation.expires_at).getTime() > nowMs) continue;
+    const inventory = state.inventory.find((item) => item.variant_id === reservation.variant_id);
+    if (inventory) {
+      inventory.quantity_reserved = Math.max(0, Number(inventory.quantity_reserved ?? 0) - reservation.quantity);
+      inventory.updated_at = now;
+    }
+    reservation.status = 'expired';
+    reservation.updated_at = now;
+    expired += 1;
+  }
+  if (expired > 0) {
+    const expiredOrderIds = new Set(
+      state.order_inventory_reservations
+        .filter((reservation) => reservation.status === 'expired' && reservation.expires_at <= now)
+        .map((reservation) => reservation.order_id),
+    );
+    for (const order of state.orders) {
+      if (expiredOrderIds.has(order.id) && order.payment_status === 'pending' && order.order_status === 'Pending') {
+        order.payment_status = 'failed';
+        order.order_status = 'Cancelled';
+        order.updated_at = now;
+      }
+    }
+  }
+  return expired;
 }
 
 export async function readStore(): Promise<LocalStoreState> {
@@ -438,31 +476,43 @@ export async function setVariantInventory(
   quantityAvailable: number,
   lowStockThreshold?: number,
 ): Promise<DbInventory | null> {
-  const now = new Date().toISOString();
   const safeQty = Math.max(0, Math.floor(quantityAvailable));
+  const safeThreshold = typeof lowStockThreshold === 'number' && lowStockThreshold >= 0
+    ? Math.floor(lowStockThreshold)
+    : null;
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const patch: Record<string, unknown> = { quantity_available: safeQty, updated_at: now };
-    if (typeof lowStockThreshold === 'number' && lowStockThreshold >= 0) {
-      patch.low_stock_threshold = Math.floor(lowStockThreshold);
+    const { data, error } = await sb.rpc('set_variant_inventory', {
+      p_variant_id: variantId,
+      p_quantity_available: safeQty,
+      p_low_stock_threshold: safeThreshold,
+    });
+    assertNoDbError('rpc:set_variant_inventory', error);
+    const payload = (data ?? {}) as {
+      status?: string;
+      message?: string;
+      inventory?: DbInventory;
+    };
+    if (payload.status === 'not_found') return null;
+    if (payload.status === 'reserved_conflict') {
+      throw new Error(payload.message || 'Physical stock cannot be reduced below units reserved by active checkouts.');
     }
-    const { data, error } = await sb
-      .from('inventory')
-      .update(patch)
-      .eq('variant_id', variantId)
-      .select()
-      .maybeSingle();
-    assertNoDbError('inventory (update)', error);
-    return data ? normalizeInventory(data as DbInventory) : null;
+    if (payload.status !== 'updated' || !payload.inventory) {
+      throw new Error('Inventory update returned an unexpected result.');
+    }
+    return normalizeInventory(payload.inventory);
   }
   return withStoreLock((state) => {
     const inv = state.inventory.find((i) => i.variant_id === variantId);
     if (!inv) return null;
-    inv.quantity_available = safeQty;
-    if (typeof lowStockThreshold === 'number' && lowStockThreshold >= 0) {
-      inv.low_stock_threshold = Math.floor(lowStockThreshold);
+    if (safeQty < Number(inv.quantity_reserved ?? 0)) {
+      throw new Error(
+        `At least ${inv.quantity_reserved} units are reserved by active checkouts. Increase on-hand stock or wait for the reservation to release.`,
+      );
     }
-    inv.updated_at = now;
+    inv.quantity_available = safeQty;
+    if (safeThreshold !== null) inv.low_stock_threshold = safeThreshold;
+    inv.updated_at = new Date().toISOString();
     return inv;
   });
 }
@@ -559,6 +609,133 @@ export async function createOrderRecord(payload: {
   });
 }
 
+export type ReserveOrderInventoryStatus =
+  | 'reserved'
+  | 'already_reserved'
+  | 'already_processed'
+  | 'not_found'
+  | 'not_reservable'
+  | 'insufficient_stock'
+  | 'invalid_order_items';
+
+export interface ReserveOrderInventoryResult {
+  status: ReserveOrderInventoryStatus;
+  expiresAt?: string;
+  message?: string;
+}
+
+export async function reserveOrderInventory(
+  orderId: string,
+  ttlMinutes = 120,
+): Promise<ReserveOrderInventoryResult> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.rpc('reserve_order_inventory', {
+      p_order_id: orderId,
+      p_ttl_minutes: ttlMinutes,
+    });
+    assertNoDbError('rpc:reserve_order_inventory', error);
+    const payload = (data ?? {}) as { status?: ReserveOrderInventoryStatus; expires_at?: string; message?: string };
+    return {
+      status: payload.status ?? 'not_found',
+      expiresAt: payload.expires_at,
+      message: payload.message,
+    };
+  }
+
+  return withStoreLock((state) => {
+    const nowMs = Date.now();
+    expireLocalReservationsInState(state, nowMs);
+    const order = state.orders.find((item) => item.id === orderId);
+    if (!order) return { status: 'not_found' as const };
+    if (order.payment_status !== 'pending' || order.order_status !== 'Pending') {
+      return { status: 'not_reservable' as const };
+    }
+    const existing = state.order_inventory_reservations.filter(
+      (reservation) => reservation.order_id === orderId && reservation.status === 'active',
+    );
+    if (existing.length > 0) {
+      return { status: 'already_reserved' as const, expiresAt: existing[0].expires_at };
+    }
+    const quantities = new Map<string, { quantity: number; sku: string }>();
+    for (const item of state.order_items.filter((line) => line.order_id === orderId)) {
+      if (!item.variant_id) continue;
+      const current = quantities.get(item.variant_id);
+      quantities.set(item.variant_id, {
+        quantity: (current?.quantity ?? 0) + item.quantity,
+        sku: current?.sku ?? item.sku,
+      });
+    }
+    if (quantities.size === 0) return { status: 'invalid_order_items' as const };
+    for (const [variantId, request] of [...quantities.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const inventory = state.inventory.find((item) => item.variant_id === variantId);
+      const available = inventory
+        ? inventory.quantity_available - Number(inventory.quantity_reserved ?? 0)
+        : 0;
+      if (!inventory || available < request.quantity) {
+        return { status: 'insufficient_stock' as const, message: `Insufficient available stock for ${request.sku}.` };
+      }
+    }
+    const expiresAt = new Date(nowMs + Math.min(240, Math.max(5, ttlMinutes)) * 60_000).toISOString();
+    for (const [variantId, request] of quantities) {
+      const inventory = state.inventory.find((item) => item.variant_id === variantId)!;
+      inventory.quantity_reserved = Number(inventory.quantity_reserved ?? 0) + request.quantity;
+      inventory.updated_at = new Date(nowMs).toISOString();
+      state.order_inventory_reservations.push({
+        order_id: orderId,
+        variant_id: variantId,
+        quantity: request.quantity,
+        status: 'active',
+        expires_at: expiresAt,
+        created_at: new Date(nowMs).toISOString(),
+        updated_at: new Date(nowMs).toISOString(),
+      });
+    }
+    return { status: 'reserved' as const, expiresAt };
+  });
+}
+
+export async function releaseOrderInventory(
+  orderId: string,
+  status: 'released' | 'expired' = 'released',
+): Promise<number> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.rpc('release_order_inventory', {
+      p_order_id: orderId,
+      p_status: status,
+    });
+    assertNoDbError('rpc:release_order_inventory', error);
+    return Number(data ?? 0);
+  }
+  return withStoreLock((state) => {
+    const now = new Date().toISOString();
+    let released = 0;
+    for (const reservation of state.order_inventory_reservations) {
+      if (reservation.order_id !== orderId || reservation.status !== 'active') continue;
+      const inventory = state.inventory.find((item) => item.variant_id === reservation.variant_id);
+      if (inventory) {
+        inventory.quantity_reserved = Math.max(0, Number(inventory.quantity_reserved ?? 0) - reservation.quantity);
+        inventory.updated_at = now;
+      }
+      reservation.status = status;
+      reservation.updated_at = now;
+      released += 1;
+    }
+    return released;
+  });
+}
+
+export async function expireOrderInventoryReservations(): Promise<number> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.rpc('expire_order_inventory_reservations');
+    assertNoDbError('rpc:expire_order_inventory_reservations', error);
+    return Number(data ?? 0);
+  }
+  return withStoreLock((state) => expireLocalReservationsInState(state));
+}
+
 export type FinalizeOrderStatus =
   | 'paid'
   | 'already_processed'
@@ -567,7 +744,8 @@ export type FinalizeOrderStatus =
   | 'reference_mismatch'
   | 'currency_mismatch'
   | 'amount_mismatch'
-  | 'insufficient_stock';
+  | 'insufficient_stock'
+  | 'reservation_expired';
 
 export interface FinalizeOrderResult {
   status: FinalizeOrderStatus;
@@ -630,7 +808,8 @@ export async function finalizePaidOrder(params: {
       status === 'provider_mismatch' ||
       status === 'reference_mismatch' ||
       status === 'currency_mismatch' ||
-      status === 'amount_mismatch'
+      status === 'amount_mismatch' ||
+      status === 'reservation_expired'
     ) {
       return {
         status,
@@ -648,6 +827,7 @@ export async function finalizePaidOrder(params: {
 
   const now = new Date().toISOString();
   return withStoreLock((state): FinalizeOrderResult => {
+    expireLocalReservationsInState(state);
     const order = state.orders.find((o) => o.id === params.orderId);
     if (!order) return { status: 'not_found', alreadyProcessed: false, order: null };
 
@@ -720,10 +900,29 @@ export async function finalizePaidOrder(params: {
     }
 
     const sortedEntries = Array.from(qtyMap.entries()).sort(([a], [b]) => a.localeCompare(b));
-
+    const activeReservations = state.order_inventory_reservations.filter(
+      (reservation) => reservation.order_id === params.orderId && reservation.status === 'active',
+    );
+    if (activeReservations.length !== sortedEntries.length) {
+      return {
+        status: 'reservation_expired',
+        alreadyProcessed: false,
+        order,
+        errorReason: 'The checkout inventory reservation expired. This payment requires manual review before another payment attempt.',
+      };
+    }
     for (const [variantId, req] of sortedEntries) {
+      const reservation = activeReservations.find((item) => item.variant_id === variantId);
+      if (!reservation || reservation.quantity !== req.qty || new Date(reservation.expires_at).getTime() <= Date.now()) {
+        return {
+          status: 'reservation_expired',
+          alreadyProcessed: false,
+          order,
+          errorReason: 'The checkout inventory reservation expired. This payment requires manual review before another payment attempt.',
+        };
+      }
       const inv = state.inventory.find((i) => i.variant_id === variantId);
-      if (!inv || inv.quantity_available < req.qty) {
+      if (!inv || inv.quantity_available < req.qty || Number(inv.quantity_reserved ?? 0) < req.qty) {
         return {
           status: 'insufficient_stock',
           alreadyProcessed: false,
@@ -736,7 +935,15 @@ export async function finalizePaidOrder(params: {
     for (const [variantId, req] of sortedEntries) {
       const inv = state.inventory.find((i) => i.variant_id === variantId)!;
       inv.quantity_available -= req.qty;
+      inv.quantity_reserved = Math.max(0, Number(inv.quantity_reserved ?? 0) - req.qty);
       inv.updated_at = now;
+      const reservation = state.order_inventory_reservations.find(
+        (item) => item.order_id === params.orderId && item.variant_id === variantId && item.status === 'active',
+      );
+      if (reservation) {
+        reservation.status = 'consumed';
+        reservation.updated_at = now;
+      }
     }
 
     state.payment_transactions.unshift({
