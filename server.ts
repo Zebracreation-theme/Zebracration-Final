@@ -213,7 +213,7 @@ async function startServer() {
   // Protect public order lookups against order-number and email guessing.
   const orderLookupLimiter = rateLimit({
     windowMs: 15 * 60_000,
-    max: 8,
+    max: 16,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many order lookup attempts. Please try again in 15 minutes.' },
