@@ -897,14 +897,18 @@ export function App() {
                             : navigate({ name: 'collection', handle: cat.handle })
                         }
                       >
-                        <img
-                          src={cat.image}
-                          alt={cat.imageAlt}
-                          loading="lazy"
-                          className="zc-edit-card__img"
-                        />
-                        <span className="zc-edit-card__scrim" aria-hidden="true" />
+                        <div className="zc-edit-card__media">
+                          <img
+                            src={cat.image}
+                            alt={cat.imageAlt}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="zc-edit-card__img"
+                          />
+                          <span className="zc-edit-card__sheen" aria-hidden="true" />
+                        </div>
                         <div className="zc-edit-card__body">
+                          <span className="zc-edit-card__kicker">{cat.kicker}</span>
                           <h3 className="zc-edit-card__title">{cat.title}</h3>
                           <p className="zc-edit-card__text">{cat.text}</p>
                           <span className="zc-edit-card__cta">

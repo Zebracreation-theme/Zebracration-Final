@@ -37,10 +37,11 @@ export const LEGACY_CLIENT_REDIRECTS: Record<string, string> = {
 
 /**
  * Primary Department & Discovery Cards on Homepage
- * Preserves the exact visual full-bleed card aesthetic (no numbers, soft purple hover shadow, clear image on hover)
+ * Editorial couture-arch portrait cards with unobstructed garment visibility and high-contrast ivory copy panels
  */
 export const ZEBRA_EDIT_CATEGORIES = [
   {
+    kicker: 'Silhouettes',
     title: 'Dresses',
     text: 'All-over print skater dresses & relaxed t-shirt dresses in expressive palettes.',
     linkLabel: 'Explore style',
@@ -50,6 +51,7 @@ export const ZEBRA_EDIT_CATEGORIES = [
     imageAlt: 'Women’s skater dresses and t-shirt dresses at Zebra Creation',
   },
   {
+    kicker: 'Everyday Layers',
     title: 'Tops',
     text: 'Crewneck sweatshirts, Comfort Colors long-sleeves & everyday ribbed tank tops.',
     linkLabel: 'Explore style',
@@ -59,6 +61,7 @@ export const ZEBRA_EDIT_CATEGORIES = [
     imageAlt: 'Women’s crewneck sweatshirts, long-sleeve shirts, and tank tops',
   },
   {
+    kicker: '4-Way Stretch',
     title: 'Leggings',
     text: 'High-waisted 4-way stretch AOP leggings & recycled flare silhouettes.',
     linkLabel: 'Explore style',
@@ -68,6 +71,7 @@ export const ZEBRA_EDIT_CATEGORIES = [
     imageAlt: 'All-over print and recycled flare leggings for everyday wear and athleisure',
   },
   {
+    kicker: 'Skater Skirts',
     title: 'Bottoms',
     text: 'High-waisted AOP skater skirts in Dark Academia, Cottagecore, Coquette & Campus plaid.',
     linkLabel: 'Explore style',
@@ -77,6 +81,7 @@ export const ZEBRA_EDIT_CATEGORIES = [
     imageAlt: 'High-waisted print-on-demand skater skirts in trending aesthetics',
   },
   {
+    kicker: 'Curated Edits',
     title: 'Shop by Style',
     text: 'Cross-department edits across Dark Academia, Cottagecore, Celestial, Gothic & Coquette.',
     linkLabel: 'Explore style',
