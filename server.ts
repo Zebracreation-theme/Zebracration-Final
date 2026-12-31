@@ -903,8 +903,9 @@ async function startServer() {
     email: z.string().trim().email().max(180),
   });
 
-  app.get('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
-    const parsed = orderLookupSchema.safeParse(req.query);
+  // POST keeps the customer's email out of URL history, referrer headers, and routine URL logs.
+  app.post('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
+    const parsed = orderLookupSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'A valid order number and customer email are required.' });
       return;
