@@ -28,6 +28,8 @@ import type {
   Product,
   ProductStatus,
   StoreSettings,
+  PaymentReconciliationCase,
+  PaymentReconciliationStatus,
 } from '../types/store';
 
 interface AdminDashboardProps {
@@ -35,7 +37,7 @@ interface AdminDashboardProps {
   onCatalogChanged: () => void;
 }
 
-type AdminTab = 'overview' | 'products' | 'categories' | 'inventory' | 'discounts' | 'orders' | 'settings';
+type AdminTab = 'overview' | 'products' | 'categories' | 'inventory' | 'discounts' | 'orders' | 'payments' | 'settings';
 
 interface VariantDraft {
   id?: string;
@@ -78,6 +80,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [discounts, setDiscounts] = useState<DiscountRule[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [paymentCases, setPaymentCases] = useState<PaymentReconciliationCase[]>([]);
+  const [resolutionDrafts, setResolutionDrafts] = useState<Record<string, { status: Exclude<PaymentReconciliationStatus, 'needs_review'>; notes: string }>>({});
   const [settings, setSettings] = useState<StoreSettings | null>(null);
 
   // Product editor state
@@ -163,12 +167,13 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const loadAll = async () => {
     setBusy(true);
     try {
-      const [ov, pr, ca, di, or, st] = await Promise.all([
+      const [ov, pr, ca, di, or, pc, st] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getProducts(),
         adminApi.getCategories(),
         adminApi.getDiscounts(),
         adminApi.getOrders(),
+        adminApi.getPaymentReconciliations(),
         adminApi.getSettings(),
       ]);
       setOverview(ov);
@@ -176,6 +181,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setCategories(ca.categories);
       setDiscounts(di.discounts);
       setOrders(or.orders);
+      setPaymentCases(pc.cases);
       setSettings(st.settings);
 
       const drafts: Record<string, { qty: string; threshold: string }> = {};
@@ -707,6 +713,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               ['inventory', 'Inventory', AlertTriangle],
               ['discounts', `Discounts (${discounts.length})`, Percent],
               ['orders', `Orders (${orders.length})`, ShoppingBag],
+              ['payments', `Payment Reviews (${paymentCases.filter((item) => item.status === 'needs_review').length})`, AlertTriangle],
               ['settings', 'Settings', Settings],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -1523,6 +1530,94 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* PAYMENT RECONCILIATION */}
+        {tab === 'payments' && (
+          <div className="zc-card-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+              <div>
+                <h2 className="zc-heading" style={{ fontSize: '1.4rem', marginBottom: 6 }}>Payment Reconciliation</h2>
+                <p style={{ color: 'var(--zc-muted)', margin: 0 }}>Provider-confirmed payments that need an inventory or fulfillment decision.</p>
+              </div>
+              <button type="button" className="zc-btn zc-btn--secondary" onClick={() => void loadAll()}>
+                <RefreshCw size={15} /> Refresh queue
+              </button>
+            </div>
+            {paymentCases.length === 0 ? (
+              <p style={{ color: 'var(--zc-muted)', marginTop: 20 }}>No payment reconciliation cases recorded.</p>
+            ) : (
+              <div className="zc-table-wrap" style={{ marginTop: 18 }}>
+                <table className="zc-table">
+                  <thead>
+                    <tr><th>Order</th><th>Provider</th><th>Amount</th><th>Reason</th><th>Status</th></tr>
+                  </thead>
+                  <tbody>
+                    {paymentCases.map((item) => (
+                      <tr key={item.id}>
+                        <td><strong>{item.orderNumber}</strong><br /><small>{new Date(item.createdAt).toLocaleString()}</small></td>
+                        <td>{item.provider.toUpperCase()}<br /><small>{item.providerTransactionId || item.providerOrderId || 'Provider reference unavailable'}</small></td>
+                        <td>{formatUsd(item.amount)}</td>
+                        <td style={{ minWidth: 220, whiteSpace: 'normal' }}>{item.reason}</td>
+                        <td>
+                          <span className="zc-status-pill">{item.status.replaceAll('_', ' ')}</span>
+                          {item.status === 'needs_review' ? (
+                            <div style={{ minWidth: 220, marginTop: 10, display: 'grid', gap: 8 }}>
+                              <select
+                                className="zc-input"
+                                value={resolutionDrafts[item.id]?.status || 'refund_required'}
+                                onChange={(e) => setResolutionDrafts((current) => ({
+                                  ...current,
+                                  [item.id]: { status: e.target.value as Exclude<PaymentReconciliationStatus, 'needs_review'>, notes: current[item.id]?.notes || '' },
+                                }))}
+                              >
+                                <option value="resolved_fulfilled">Fulfilled / stock reconciled</option>
+                                <option value="refund_required">Refund required</option>
+                                <option value="refunded">Refund completed</option>
+                                <option value="dismissed">Dismissed after verification</option>
+                              </select>
+                              <input
+                                className="zc-input"
+                                placeholder="Resolution notes (required)"
+                                value={resolutionDrafts[item.id]?.notes || ''}
+                                onChange={(e) => setResolutionDrafts((current) => ({
+                                  ...current,
+                                  [item.id]: { status: current[item.id]?.status || 'refund_required', notes: e.target.value },
+                                }))}
+                              />
+                              <button
+                                type="button"
+                                className="zc-btn"
+                                disabled={(resolutionDrafts[item.id]?.notes || '').trim().length < 3}
+                                onClick={async () => {
+                                  const draft = resolutionDrafts[item.id];
+                                  if (!draft || draft.notes.trim().length < 3) return;
+                                  setBusy(true);
+                                  try {
+                                    await adminApi.resolvePaymentReconciliation(item.id, draft.status, draft.notes.trim());
+                                    flash('ok', 'Payment reconciliation case updated.');
+                                    await loadAll();
+                                  } catch (err) {
+                                    flash('error', err instanceof Error ? err.message : 'Unable to update payment case.');
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Save resolution
+                              </button>
+                            </div>
+                          ) : item.resolutionNotes ? (
+                            <small style={{ display: 'block', marginTop: 6, whiteSpace: 'normal' }}>{item.resolutionNotes}</small>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
