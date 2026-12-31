@@ -48,6 +48,13 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim());
 }
 
+export function isSupabaseAuthConfigured(): boolean {
+  return Boolean(
+    process.env.SUPABASE_URL?.trim() &&
+      (process.env.SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
+  );
+}
+
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
   if (!supabaseClient) {
@@ -62,8 +69,8 @@ export function getSupabaseAdmin(): SupabaseClient | null {
 
 /**
  * Creates a fresh ephemeral Supabase client strictly for user-scoped auth calls
- * (signUp / signInWithPassword) so the singleton service_role client's in-memory
- * session is never overwritten by an end-user JWT.
+ * (signUp / signInWithPassword / signInWithOtp / verifyOtp / resetPasswordForEmail)
+ * so the singleton service_role client's in-memory session is never overwritten.
  */
 export function createSupabaseAuthClient(): SupabaseClient | null {
   const url = process.env.SUPABASE_URL?.trim();

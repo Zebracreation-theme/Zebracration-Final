@@ -70,9 +70,12 @@ async function apiFetch<T>(
     json = {};
   }
   if (!res.ok) {
-    const errMsg =
-      (json as { error?: string })?.error || `Request failed (${res.status})`;
-    throw new Error(errMsg);
+    const errBody = json as { error?: string; code?: string };
+    const errMsg = errBody?.error || `Request failed (${res.status})`;
+    const err = new Error(errMsg) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (errBody?.code) err.code = errBody.code;
+    throw err;
   }
   return json as T;
 }
@@ -226,6 +229,33 @@ export const customerApi = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  sendMagicLink: (email: string) =>
+    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/magic-link', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  verifyOtp: (email: string, token: string) =>
+    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, token }),
+    }),
+  forgotPassword: (email: string) =>
+    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  resendVerification: (email: string) =>
+    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  updatePassword: (password: string) =>
+    apiFetch<{ ok: boolean; message: string }>(
+      '/api/auth/customer/update-password',
+      { method: 'POST', body: JSON.stringify({ password }) },
+      'customer',
+    ),
+  logout: () => apiFetch<{ ok: boolean }>('/api/auth/customer/logout', { method: 'POST' }, 'customer'),
   me: () => apiFetch<{ user: CustomerUser }>('/api/auth/customer/me', {}, 'customer'),
   updateProfile: (fullName: string) =>
     apiFetch<{ user: CustomerUser }>(
@@ -248,6 +278,7 @@ export const adminApi = {
     apiFetch<{
       needsSetup: boolean;
       supabaseConfigured: boolean;
+      supabaseAuthConfigured?: boolean;
       storageMode: 'supabase' | 'local';
       envAdminConfigured: boolean;
     }>('/api/auth/status'),

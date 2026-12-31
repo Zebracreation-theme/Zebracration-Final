@@ -31,6 +31,7 @@ import {
   hasActiveAdminWithPassword,
   hasVerifiedPurchaseForProduct,
   incrementPromoCodeUse,
+  isSupabaseAuthConfigured,
   isSupabaseConfigured,
   readStore,
   saveAdminRecord,
@@ -72,8 +73,11 @@ import {
   verifyStripeWebhookEvent,
 } from './server/payments.ts';
 import {
+  AUTHORIZED_ADMIN_EMAIL,
   detectVisitorCountry,
+  evaluateSupabaseAdminAccess,
   hashPassword,
+  isAuthorizedAdminEmail,
   isSafeUrl,
   isSearchCrawler,
   safeCompareStrings,
@@ -91,6 +95,7 @@ import {
   getValidatedIndexNowKey,
   preflightProductSeo,
   renderSeoHtml,
+  resolveBaseUrl,
   verifyAndTriggerProductIndexing,
 } from './server/seo.ts';
 import {
@@ -225,59 +230,115 @@ async function startServer() {
       return;
     }
 
-    // 1. Check HMAC session token issued by our server
+    // 1. Check HMAC session token issued by our server (must still match authorized admin email)
     const session = verifySessionToken(token);
     if (session) {
+      if (!isAuthorizedAdminEmail(session.email)) {
+        res.status(403).json({
+          error: 'Administrator access is restricted to the authorized store administrator account.',
+        });
+        return;
+      }
       req.admin = session;
       next();
       return;
     }
 
-    // 2. If Supabase is configured, verify Supabase Auth JWT and check admins allowlist
-    if (isSupabaseConfigured()) {
+    // 2. If Supabase Auth is configured, verify Supabase JWT, verified email, UID, and allowlist
+    if (isSupabaseConfigured() || isSupabaseAuthConfigured()) {
       try {
-        const sb = getSupabaseAdmin()!;
-        const { data, error } = await sb.auth.getUser(token);
+        const sbVerifier = getSupabaseAdmin() ?? createSupabaseAuthClient();
+        if (!sbVerifier) {
+          res.status(503).json({ error: 'Administrator authentication is not configured.' });
+          return;
+        }
+        const { data, error } = await sbVerifier.auth.getUser(token);
         if (!error && data.user?.id) {
-          const email = data.user.email?.toLowerCase() ?? '';
+          const email = data.user.email?.trim().toLowerCase() ?? '';
           const emailVerified = Boolean(data.user.email_confirmed_at);
-          const { data: adminByUid, error: uidErr } = await sb
-            .from('admins')
-            .select('id, email, full_name, is_active')
-            .eq('user_id', data.user.id)
-            .eq('is_active', true)
-            .maybeSingle();
-          if (uidErr) {
-            console.error('Admin allowlist lookup error (user_id):', uidErr.message);
-            res.status(500).json({ error: 'Unable to verify administrator access.' });
+
+          // Fail fast with 403 for any authenticated non-admin or unverified email
+          const preCheck = evaluateSupabaseAdminAccess({
+            userId: data.user.id,
+            email,
+            emailVerified,
+            requireAllowlistRow: false,
+          });
+          if (!preCheck.allowed) {
+            res.status(preCheck.status).json({ error: preCheck.reason });
             return;
           }
-          let adminRow = adminByUid;
-          if (!adminRow && email && emailVerified) {
-            const { data: adminByEmail, error: emailErr } = await sb
+
+          if (isSupabaseConfigured()) {
+            const sbAdmin = getSupabaseAdmin()!;
+            const { data: adminByUid, error: uidErr } = await sbAdmin
               .from('admins')
-              .select('id, email, full_name, is_active')
-              .eq('email', email)
+              .select('id, user_id, email, full_name, is_active')
+              .eq('user_id', data.user.id)
               .eq('is_active', true)
               .maybeSingle();
-            if (emailErr) {
-              console.error('Admin allowlist lookup error (email):', emailErr.message);
+            if (uidErr) {
+              console.error('Admin allowlist lookup error (user_id):', uidErr.message);
               res.status(500).json({ error: 'Unable to verify administrator access.' });
               return;
             }
-            adminRow = adminByEmail;
-          }
-          if (adminRow) {
+            let adminRow = adminByUid;
+            if (!adminRow) {
+              const { data: adminByEmail, error: emailErr } = await sbAdmin
+                .from('admins')
+                .select('id, user_id, email, full_name, is_active')
+                .eq('email', AUTHORIZED_ADMIN_EMAIL)
+                .eq('is_active', true)
+                .maybeSingle();
+              if (emailErr) {
+                console.error('Admin allowlist lookup error (email):', emailErr.message);
+                res.status(500).json({ error: 'Unable to verify administrator access.' });
+                return;
+              }
+              adminRow = adminByEmail;
+            }
+            const allowlistCheck = evaluateSupabaseAdminAccess({
+              userId: data.user.id,
+              email,
+              emailVerified,
+              adminRow: adminRow
+                ? {
+                    id: String(adminRow.id),
+                    user_id: (adminRow.user_id as string | null) ?? null,
+                    email: String(adminRow.email),
+                    is_active: Boolean(adminRow.is_active),
+                  }
+                : null,
+              requireAllowlistRow: true,
+            });
+            if (!allowlistCheck.allowed) {
+              res.status(allowlistCheck.status).json({ error: allowlistCheck.reason });
+              return;
+            }
             req.admin = {
               sub: data.user.id,
-              email: adminRow.email as string,
-              name: (adminRow.full_name as string) || 'Store Admin',
+              email: AUTHORIZED_ADMIN_EMAIL,
+              name: (adminRow!.full_name as string) || 'Store Administrator',
               role: 'admin',
               exp: Math.floor(Date.now() / 1000) + 3600,
             };
             next();
             return;
           }
+
+          req.admin = {
+            sub: data.user.id,
+            email: AUTHORIZED_ADMIN_EMAIL,
+            name:
+              typeof data.user.user_metadata?.full_name === 'string' &&
+              data.user.user_metadata.full_name.trim()
+                ? data.user.user_metadata.full_name.trim()
+                : 'Store Administrator',
+            role: 'admin',
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          };
+          next();
+          return;
         }
       } catch (err) {
         console.error('Supabase admin verification error:', err);
@@ -1477,12 +1538,13 @@ async function startServer() {
     }
   });
 
-  // ---------------- Customer Supabase Auth & Own Orders ----------------
+  // ---------------- Customer Supabase Email Auth & Own Orders ----------------
 
   app.post('/api/auth/customer/signup', authLimiter, async (req, res) => {
-    if (!isSupabaseConfigured()) {
+    if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
-        error: 'Supabase Auth is not yet configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets.',
+        error:
+          'Supabase Email Auth is not yet connected in this environment. Add SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_SERVICE_ROLE_KEY) in environment secrets.',
       });
       return;
     }
@@ -1497,11 +1559,17 @@ async function startServer() {
       return;
     }
     try {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/login`;
       const sbAuth = createSupabaseAuthClient()!;
       const { data, error } = await sbAuth.auth.signUp({
         email: parsed.data.email.toLowerCase(),
         password: parsed.data.password,
-        options: { data: { full_name: parsed.data.fullName } },
+        options: {
+          data: { full_name: parsed.data.fullName },
+          emailRedirectTo: redirectTo,
+        },
       });
       if (error) {
         res.status(400).json({ error: error.message });
@@ -1511,11 +1579,12 @@ async function startServer() {
         user: data.user
           ? {
               id: data.user.id,
-              email: data.user.email,
+              email: data.user.email ?? parsed.data.email.toLowerCase(),
               fullName:
                 typeof data.user.user_metadata?.full_name === 'string'
                   ? data.user.user_metadata.full_name
                   : parsed.data.fullName,
+              emailVerified: Boolean(data.user.email_confirmed_at),
             }
           : null,
         token: data.session?.access_token ?? null,
@@ -1528,9 +1597,10 @@ async function startServer() {
   });
 
   app.post('/api/auth/customer/login', authLimiter, async (req, res) => {
-    if (!isSupabaseConfigured()) {
+    if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
-        error: 'Supabase Auth is not yet configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets.',
+        error:
+          'Supabase Email Auth is not yet connected in this environment. Add SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_SERVICE_ROLE_KEY) in environment secrets.',
       });
       return;
     }
@@ -1540,7 +1610,7 @@ async function startServer() {
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid credentials.' });
+      res.status(400).json({ error: 'Please enter a valid email and password.' });
       return;
     }
     try {
@@ -1549,7 +1619,19 @@ async function startServer() {
         email: parsed.data.email.toLowerCase(),
         password: parsed.data.password,
       });
-      if (error || !data.session || !data.user) {
+      if (error) {
+        const lower = error.message.toLowerCase();
+        if (lower.includes('email not confirmed') || lower.includes('not verified')) {
+          res.status(403).json({
+            error: 'Please verify your email address before signing in. You can resend the confirmation email below.',
+            code: 'email_not_confirmed',
+          });
+          return;
+        }
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+      if (!data.session || !data.user) {
         res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
@@ -1557,11 +1639,12 @@ async function startServer() {
         token: data.session.access_token,
         user: {
           id: data.user.id,
-          email: data.user.email,
+          email: data.user.email ?? parsed.data.email.toLowerCase(),
           fullName:
             typeof data.user.user_metadata?.full_name === 'string'
               ? data.user.user_metadata.full_name
               : undefined,
+          emailVerified: Boolean(data.user.email_confirmed_at),
         },
       });
     } catch (err) {
@@ -1570,9 +1653,236 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/customer/magic-link', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({
+        error:
+          'Supabase Email Auth is not yet connected in this environment. Add SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_SERVICE_ROLE_KEY) in environment secrets.',
+      });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    try {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/login`;
+      const sbAuth = createSupabaseAuthClient()!;
+      const { error } = await sbAuth.auth.signInWithOtp({
+        email: parsed.data.email.toLowerCase(),
+        options: {
+          emailRedirectTo: redirectTo,
+          shouldCreateUser: true,
+        },
+      });
+      if (error) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      res.json({
+        ok: true,
+        message: 'If an account can receive email at that address, we sent a sign-in link and 6-digit code.',
+      });
+    } catch (err) {
+      console.error('Customer magic link error:', err);
+      res.status(500).json({ error: 'Unable to send sign-in email right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/verify-otp', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      token: z.string().trim().regex(/^\d{6,8}$/, 'Enter the 6-digit verification code from your email.'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification code.' });
+      return;
+    }
+    try {
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data, error } = await sbAuth.auth.verifyOtp({
+        email: parsed.data.email.toLowerCase(),
+        token: parsed.data.token,
+        type: 'email',
+      });
+      if (error || !data.session || !data.user) {
+        res.status(401).json({ error: 'Invalid or expired verification code.' });
+        return;
+      }
+      res.json({
+        token: data.session.access_token,
+        user: {
+          id: data.user.id,
+          email: data.user.email ?? parsed.data.email.toLowerCase(),
+          fullName:
+            typeof data.user.user_metadata?.full_name === 'string'
+              ? data.user.user_metadata.full_name
+              : undefined,
+          emailVerified: Boolean(data.user.email_confirmed_at),
+        },
+      });
+    } catch (err) {
+      console.error('Customer OTP verify error:', err);
+      res.status(500).json({ error: 'Unable to verify code right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/forgot-password', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({
+        error:
+          'Supabase Email Auth is not yet connected in this environment. Add SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_SERVICE_ROLE_KEY) in environment secrets.',
+      });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    try {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/reset-password`;
+      const sbAuth = createSupabaseAuthClient()!;
+      const { error } = await sbAuth.auth.resetPasswordForEmail(parsed.data.email.toLowerCase(), {
+        redirectTo,
+      });
+      if (error && error.status === 429) {
+        res.status(429).json({ error: 'Please wait a moment before requesting another reset email.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        message: 'If an account matches that email, we sent a password reset link.',
+      });
+    } catch (err) {
+      console.error('Customer forgot password error:', err);
+      res.status(500).json({ error: 'Unable to send reset email right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/resend-verification', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    try {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const redirectTo = `${resolveBaseUrl(host, proto)}/login`;
+      const sbAuth = createSupabaseAuthClient()!;
+      const { error } = await sbAuth.auth.resend({
+        type: 'signup',
+        email: parsed.data.email.toLowerCase(),
+        options: { emailRedirectTo: redirectTo },
+      });
+      if (error && error.status === 429) {
+        res.status(429).json({ error: 'Please wait a moment before requesting another verification email.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        message: 'If that email is pending verification, a new confirmation link has been sent.',
+      });
+    } catch (err) {
+      console.error('Resend verification error:', err);
+      res.status(500).json({ error: 'Unable to resend verification email right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/update-password', authLimiter, async (req, res) => {
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Please open the password reset link from your email first.' });
+      return;
+    }
+    const schema = z.object({
+      password: z.string().min(8, 'New password must be at least 8 characters.').max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    try {
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data: userData, error: userErr } = await sbAuth.auth.getUser(token);
+      if (userErr || !userData.user?.id) {
+        res.status(401).json({ error: 'Your reset link has expired. Request a new password reset email.' });
+        return;
+      }
+      const sbAdmin = getSupabaseAdmin();
+      if (sbAdmin) {
+        const { error: updErr } = await sbAdmin.auth.admin.updateUserById(userData.user.id, {
+          password: parsed.data.password,
+        });
+        if (updErr) {
+          res.status(400).json({ error: updErr.message });
+          return;
+        }
+      } else {
+        // Fallback when only SUPABASE_ANON_KEY is configured: scoped per-request client
+        const scopedClient = createSupabaseAuthClient()!;
+        const { error: sessErr } = await scopedClient.auth.setSession({
+          access_token: token,
+          refresh_token: token,
+        });
+        if (sessErr) {
+          res.status(400).json({
+            error: 'Add SUPABASE_SERVICE_ROLE_KEY or sign in again to complete password update.',
+          });
+          return;
+        }
+        const { error: updErr } = await scopedClient.auth.updateUser({
+          password: parsed.data.password,
+        });
+        if (updErr) {
+          res.status(400).json({ error: updErr.message });
+          return;
+        }
+      }
+      res.json({ ok: true, message: 'Your password has been updated.' });
+    } catch (err) {
+      console.error('Customer update password error:', err);
+      res.status(500).json({ error: 'Unable to update your password right now.' });
+    }
+  });
+
+  app.post('/api/auth/customer/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   app.get('/api/auth/customer/me', async (req, res) => {
-    if (!isSupabaseConfigured()) {
-      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+    if (!isSupabaseAuthConfigured()) {
+      res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
       return;
     }
     const authHeader = req.headers.authorization;
@@ -1581,8 +1891,8 @@ async function startServer() {
       return;
     }
     try {
-      const sb = getSupabaseAdmin()!;
-      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data, error } = await sbAuth.auth.getUser(authHeader.slice(7).trim());
       if (error || !data.user?.id) {
         res.status(401).json({ error: 'Invalid or expired session.' });
         return;
@@ -1595,6 +1905,7 @@ async function startServer() {
             typeof data.user.user_metadata?.full_name === 'string'
               ? data.user.user_metadata.full_name
               : undefined,
+          emailVerified: Boolean(data.user.email_confirmed_at),
         },
       });
     } catch {
@@ -1889,8 +2200,9 @@ async function startServer() {
       const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
       const hasClaimedAdmin = isSupabaseConfigured() ? false : await hasActiveAdminWithPassword();
       res.json({
-        needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseConfigured(),
+        needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseAuthConfigured(),
         supabaseConfigured: isSupabaseConfigured(),
+        supabaseAuthConfigured: isSupabaseAuthConfigured(),
         storageMode: getStorageMode(),
         envAdminConfigured: envConfigured,
       });
@@ -1901,8 +2213,10 @@ async function startServer() {
   });
 
   app.post('/api/auth/setup-admin', authLimiter, async (req, res) => {
-    if (isSupabaseConfigured()) {
-      res.status(403).json({ error: 'Admin accounts are managed through Supabase Auth and the admins allowlist.' });
+    if (isSupabaseConfigured() || isSupabaseAuthConfigured()) {
+      res.status(403).json({
+        error: 'Admin accounts are managed through Supabase Auth and the authorized administrator allowlist.',
+      });
       return;
     }
     const state = await readStore();
@@ -1924,9 +2238,16 @@ async function startServer() {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid setup fields.' });
       return;
     }
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    if (!isAuthorizedAdminEmail(normalizedEmail)) {
+      res.status(403).json({
+        error: 'Only the authorized store administrator email may claim admin access.',
+      });
+      return;
+    }
     const admin = {
       id: `adm-${Date.now()}`,
-      email: parsed.data.email.toLowerCase(),
+      email: AUTHORIZED_ADMIN_EMAIL,
       full_name: parsed.data.fullName,
       password_hash: hashPassword(parsed.data.password),
       is_active: true,
@@ -1955,85 +2276,166 @@ async function startServer() {
     const email = parsed.data.email.toLowerCase();
     const password = parsed.data.password;
 
-    // 1. Environment-configured admin always takes precedence
+    // 1. Environment-configured admin always takes precedence (strictly locked to AUTHORIZED_ADMIN_EMAIL)
     const envPass = process.env.ADMIN_PASSWORD?.trim();
-    const envEmail = (process.env.ADMIN_EMAIL?.trim() || 'admin@zebracreation.us').toLowerCase();
+    const envEmail = (process.env.ADMIN_EMAIL?.trim() || AUTHORIZED_ADMIN_EMAIL).toLowerCase();
     if (envPass) {
       if (safeCompareStrings(email, envEmail) && safeCompareStrings(password, envPass)) {
+        if (!isAuthorizedAdminEmail(envEmail)) {
+          res.status(403).json({
+            error: 'Administrator access is restricted to the authorized store administrator account.',
+          });
+          return;
+        }
         const token = signSessionToken({
           sub: 'env-admin',
-          email: envEmail,
+          email: AUTHORIZED_ADMIN_EMAIL,
           name: 'Store Administrator',
           role: 'admin',
         });
-        res.json({ token, admin: { email: envEmail, name: 'Store Administrator' } });
+        res.json({ token, admin: { email: AUTHORIZED_ADMIN_EMAIL, name: 'Store Administrator' } });
         return;
       }
       res.status(401).json({ error: 'Invalid admin credentials.' });
       return;
     }
 
-    // 2. Supabase Auth sign-in when configured (matches requireAdmin allowlist & verification rules)
-    if (isSupabaseConfigured()) {
-      const sbAuth = createSupabaseAuthClient()!;
-      const sbAdmin = getSupabaseAdmin()!;
+    // 2. Supabase Auth sign-in when configured (strictly enforces verified AUTHORIZED_ADMIN_EMAIL & allowlist)
+    if (isSupabaseConfigured() || isSupabaseAuthConfigured()) {
+      const sbAuth = createSupabaseAuthClient();
+      if (!sbAuth) {
+        res.status(503).json({ error: 'Supabase Auth is not configured.' });
+        return;
+      }
       const { data, error } = await sbAuth.auth.signInWithPassword({ email, password });
-      if (error || !data.session || !data.user?.id) {
+      if (error) {
+        const lower = error.message.toLowerCase();
+        if (lower.includes('email not confirmed') || lower.includes('not verified')) {
+          res.status(403).json({
+            error: 'Please verify your email address before signing in.',
+          });
+          return;
+        }
         res.status(401).json({ error: 'Invalid admin email or password.' });
         return;
       }
-      const emailVerified = Boolean(data.user.email_confirmed_at);
-      const { data: adminByUid, error: uidErr } = await sbAdmin
-        .from('admins')
-        .select('id, email, full_name, is_active')
-        .eq('user_id', data.user.id)
-        .eq('is_active', true)
-        .maybeSingle();
-      if (uidErr) {
-        console.error('Admin allowlist check error (user_id):', uidErr.message);
-        res.status(500).json({ error: 'Unable to verify administrator access.' });
+      if (!data.session || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid admin email or password.' });
         return;
       }
-      let adminRow = adminByUid;
-      if (!adminRow && data.user.email && emailVerified) {
-        const { data: adminByEmail, error: emailErr } = await sbAdmin
+
+      const userEmail = data.user.email?.trim().toLowerCase() ?? '';
+      const emailVerified = Boolean(data.user.email_confirmed_at);
+
+      const preCheck = evaluateSupabaseAdminAccess({
+        userId: data.user.id,
+        email: userEmail,
+        emailVerified,
+        requireAllowlistRow: false,
+      });
+      if (!preCheck.allowed) {
+        res.status(preCheck.status).json({ error: preCheck.reason });
+        return;
+      }
+
+      if (isSupabaseConfigured()) {
+        const sbAdmin = getSupabaseAdmin()!;
+        const { data: adminByUid, error: uidErr } = await sbAdmin
           .from('admins')
-          .select('id, email, full_name, is_active')
-          .eq('email', data.user.email.toLowerCase())
+          .select('id, user_id, email, full_name, is_active')
+          .eq('user_id', data.user.id)
           .eq('is_active', true)
           .maybeSingle();
-        if (emailErr) {
-          console.error('Admin allowlist check error (email):', emailErr.message);
+        if (uidErr) {
+          console.error('Admin allowlist check error (user_id):', uidErr.message);
           res.status(500).json({ error: 'Unable to verify administrator access.' });
           return;
         }
-        adminRow = adminByEmail;
-      }
-      if (!adminRow) {
-        res.status(403).json({ error: 'This account does not have verified administrator access.' });
+        let adminRow = adminByUid;
+        if (!adminRow) {
+          const { data: adminByEmail, error: emailErr } = await sbAdmin
+            .from('admins')
+            .select('id, user_id, email, full_name, is_active')
+            .eq('email', AUTHORIZED_ADMIN_EMAIL)
+            .eq('is_active', true)
+            .maybeSingle();
+          if (emailErr) {
+            console.error('Admin allowlist check error (email):', emailErr.message);
+            res.status(500).json({ error: 'Unable to verify administrator access.' });
+            return;
+          }
+          adminRow = adminByEmail;
+        }
+        const allowlistCheck = evaluateSupabaseAdminAccess({
+          userId: data.user.id,
+          email: userEmail,
+          emailVerified,
+          adminRow: adminRow
+            ? {
+                id: String(adminRow.id),
+                user_id: (adminRow.user_id as string | null) ?? null,
+                email: String(adminRow.email),
+                is_active: Boolean(adminRow.is_active),
+              }
+            : null,
+          requireAllowlistRow: true,
+        });
+        if (!allowlistCheck.allowed) {
+          res.status(allowlistCheck.status).json({ error: allowlistCheck.reason });
+          return;
+        }
+        // Bind the verified Supabase auth user_id to the allowlist row once on first sign-in
+        if (!adminRow!.user_id) {
+          await sbAdmin
+            .from('admins')
+            .update({ user_id: data.user.id })
+            .eq('id', adminRow!.id)
+            .is('user_id', null);
+        }
+        res.json({
+          token: data.session.access_token,
+          admin: {
+            email: AUTHORIZED_ADMIN_EMAIL,
+            name: (adminRow!.full_name as string) || 'Store Administrator',
+          },
+        });
         return;
       }
+
       res.json({
         token: data.session.access_token,
-        admin: { email: adminRow.email, name: adminRow.full_name },
+        admin: {
+          email: AUTHORIZED_ADMIN_EMAIL,
+          name:
+            typeof data.user.user_metadata?.full_name === 'string' &&
+            data.user.user_metadata.full_name.trim()
+              ? data.user.user_metadata.full_name.trim()
+              : 'Store Administrator',
+        },
       });
       return;
     }
 
-    // 3. Local claimed scrypt-hashed admin record
+    // 3. Local claimed scrypt-hashed admin record (strictly locked to AUTHORIZED_ADMIN_EMAIL)
     const state = await readStore();
     const matched = state.admins.find((a) => a.is_active && a.email.toLowerCase() === email);
     if (!matched || !matched.password_hash || !verifyPassword(password, matched.password_hash)) {
       res.status(401).json({ error: 'Invalid admin email or password.' });
       return;
     }
+    if (!isAuthorizedAdminEmail(matched.email)) {
+      res.status(403).json({
+        error: 'Administrator access is restricted to the authorized store administrator account.',
+      });
+      return;
+    }
     const token = signSessionToken({
       sub: matched.id,
-      email: matched.email,
+      email: AUTHORIZED_ADMIN_EMAIL,
       name: matched.full_name,
       role: 'admin',
     });
-    res.json({ token, admin: { email: matched.email, name: matched.full_name } });
+    res.json({ token, admin: { email: AUTHORIZED_ADMIN_EMAIL, name: matched.full_name } });
   });
 
   app.get('/api/auth/me', requireAdmin, (req, res) => {

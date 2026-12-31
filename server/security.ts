@@ -35,6 +35,85 @@ export function safeCompareStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export const AUTHORIZED_ADMIN_EMAIL = 'creatixstudio9@gmail.com';
+
+export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
+  if (!email || typeof email !== 'string') return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  return safeCompareStrings(normalized, AUTHORIZED_ADMIN_EMAIL);
+}
+
+export interface SupabaseAdminAccessResult {
+  allowed: boolean;
+  status: 200 | 401 | 403;
+  reason: string;
+}
+
+export function evaluateSupabaseAdminAccess(input: {
+  userId: string | null | undefined;
+  email: string | null | undefined;
+  emailVerified: boolean;
+  adminRow?: {
+    id: string;
+    email: string;
+    user_id?: string | null;
+    is_active: boolean;
+  } | null;
+  requireAllowlistRow: boolean;
+}): SupabaseAdminAccessResult {
+  if (!input.userId || typeof input.userId !== 'string') {
+    return {
+      allowed: false,
+      status: 401,
+      reason: 'Invalid or expired admin session.',
+    };
+  }
+  if (!input.emailVerified) {
+    return {
+      allowed: false,
+      status: 403,
+      reason: 'Your email address must be verified before accessing the admin panel.',
+    };
+  }
+  if (!isAuthorizedAdminEmail(input.email)) {
+    return {
+      allowed: false,
+      status: 403,
+      reason: 'Administrator access is restricted to the authorized store administrator account.',
+    };
+  }
+  if (input.requireAllowlistRow) {
+    const row = input.adminRow;
+    if (!row || !row.is_active) {
+      return {
+        allowed: false,
+        status: 403,
+        reason: 'This account does not have active administrator access.',
+      };
+    }
+    if (!isAuthorizedAdminEmail(row.email)) {
+      return {
+        allowed: false,
+        status: 403,
+        reason: 'Administrator access is restricted to the authorized store administrator account.',
+      };
+    }
+    if (row.user_id && row.user_id !== input.userId) {
+      return {
+        allowed: false,
+        status: 403,
+        reason: 'Administrator account binding does not match this authenticated user.',
+      };
+    }
+  }
+  return {
+    allowed: true,
+    status: 200,
+    reason: 'authorized',
+  };
+}
+
 export interface SessionPayload {
   sub: string;
   email: string;

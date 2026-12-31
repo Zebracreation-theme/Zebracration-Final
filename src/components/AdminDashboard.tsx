@@ -104,6 +104,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const [loginEmail, setLoginEmail] = useState('');
   const [loginName, setLoginName] = useState('Store Administrator');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -223,9 +224,19 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         if (!active) return;
         setNeedsSetup(status.needsSetup);
         if (getAdminToken()) {
-          return adminApi.me().then((me) => {
-            if (active) setAdminUser(me.admin);
-          });
+          return adminApi
+            .me()
+            .then((me) => {
+              if (active) setAdminUser(me.admin);
+            })
+            .catch((err) => {
+              if (!active) return;
+              setAdminToken(null);
+              setAdminUser(null);
+              if (err instanceof Error && err.message) {
+                setAuthError(err.message);
+              }
+            });
         }
       })
       .catch(() => undefined)
@@ -301,7 +312,18 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         setDTargetId(ca.categories[0].id);
       }
     } catch (err) {
-      flash('error', err instanceof Error ? err.message : 'Unable to load admin data.');
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? (err as { status?: number }).status
+          : undefined;
+      const msg = err instanceof Error ? err.message : 'Unable to load admin data.';
+      if (status === 401 || status === 403) {
+        setAdminToken(null);
+        setAdminUser(null);
+        setAuthError(msg);
+      } else {
+        flash('error', msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -414,6 +436,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const handleLogout = () => {
     setAdminToken(null);
     setAdminUser(null);
+    setAuthError(null);
+    setShowLoginPassword(false);
   };
 
   // ---------------- Product Form Helpers ----------------
@@ -1049,8 +1073,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
             </h1>
             <p style={{ color: 'var(--zc-muted)', fontSize: '0.92rem', marginBottom: 22 }}>
               {needsSetup
-                ? 'Create your administrator password to protect product publishing, inventory, discounts, and order records.'
-                : 'Sign in to manage Zebra Creation products, categories, stock, discounts, and US orders.'}
+                ? 'Create the authorized administrator password to protect product publishing, inventory, discounts, and order records.'
+                : 'Sign in with the verified administrator email and password to manage Zebra Creation. All other accounts are denied access.'}
             </p>
 
             {authError && <div className="zc-alert zc-alert--error">{authError}</div>}
@@ -1080,10 +1104,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   id="adm-email"
                   type="email"
                   required
+                  autoComplete="email"
                   className="zc-input"
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="admin@zebracreation.us"
+                  placeholder="Authorized administrator email"
                 />
               </div>
 
@@ -1091,16 +1116,28 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                 <label className="zc-label" htmlFor="adm-pass">
                   Password
                 </label>
-                <input
-                  id="adm-pass"
-                  type="password"
-                  required
-                  minLength={needsSetup ? 8 : 1}
-                  className="zc-input"
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder={needsSetup ? 'At least 8 characters' : 'Enter your password'}
-                />
+                <div className="zc-pw-wrap">
+                  <input
+                    id="adm-pass"
+                    type={showLoginPassword ? 'text' : 'password'}
+                    required
+                    autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                    minLength={needsSetup ? 8 : 1}
+                    className="zc-input zc-pw-input"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder={needsSetup ? 'At least 8 characters' : 'Enter your password'}
+                  />
+                  <button
+                    type="button"
+                    className="zc-pw-toggle"
+                    aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showLoginPassword}
+                    onClick={() => setShowLoginPassword((prev) => !prev)}
+                  >
+                    {showLoginPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
+                </div>
               </div>
 
               <button type="submit" className="zc-btn zc-btn--full" disabled={authBusy}>

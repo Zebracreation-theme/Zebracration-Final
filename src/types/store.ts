@@ -465,6 +465,7 @@ export interface CustomerUser {
   id: string;
   email: string;
   fullName?: string;
+  emailVerified?: boolean;
 }
 
 export interface CustomerOrderSummary {
@@ -627,7 +628,7 @@ export type AppView =
   | { name: 'product'; handle: string }
   | { name: 'checkout' }
   | { name: 'order-confirmation'; orderNumber: string; email?: string }
-  | { name: 'account' }
+  | { name: 'account'; initialTab?: 'login' | 'signup' | 'magic-link' | 'forgot' | 'reset' }
   | { name: 'admin' }
   | { name: 'contact' }
   | { name: 'size-guide' }

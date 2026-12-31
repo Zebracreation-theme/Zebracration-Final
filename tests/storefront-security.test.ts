@@ -12,7 +12,10 @@ import {
   isExplicitDemoProduct,
 } from '../server/taxonomy.ts';
 import {
+  AUTHORIZED_ADMIN_EMAIL,
+  evaluateSupabaseAdminAccess,
   hashPassword,
+  isAuthorizedAdminEmail,
   isSafeUrl,
   sanitizeOriginParts,
   signSessionToken,
@@ -640,4 +643,131 @@ test('preflightProductSeo detects duplicate slugs, evaluates title/meta lengths,
   assert.equal(draftState.robots, 'noindex, follow');
   assert.equal(draftState.jsonLdType, 'Product');
 });
+
+test('isAuthorizedAdminEmail restricts access strictly to creatixstudio9@gmail.com', () => {
+  assert.equal(AUTHORIZED_ADMIN_EMAIL, 'creatixstudio9@gmail.com');
+  assert.equal(isAuthorizedAdminEmail('creatixstudio9@gmail.com'), true);
+  assert.equal(isAuthorizedAdminEmail('  CREATIXSTUDIO9@GMAIL.COM  '), true);
+  assert.equal(isAuthorizedAdminEmail('admin@zebracreation.us'), false);
+  assert.equal(isAuthorizedAdminEmail('creatixstudio9+alias@gmail.com'), false);
+  assert.equal(isAuthorizedAdminEmail('customer@example.com'), false);
+  assert.equal(isAuthorizedAdminEmail(''), false);
+  assert.equal(isAuthorizedAdminEmail(null), false);
+});
+
+test('evaluateSupabaseAdminAccess enforces verified email, authorized admin email, active allowlist, and UID binding', () => {
+  // Missing user ID -> 401
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: null,
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
+      requireAllowlistRow: false,
+    }).status,
+    401,
+  );
+
+  // Unverified authorized email -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-admin-1',
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: false,
+      requireAllowlistRow: false,
+    }).status,
+    403,
+  );
+
+  // Other verified authenticated email -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-customer-1',
+      email: 'customer@example.com',
+      emailVerified: true,
+      requireAllowlistRow: false,
+    }).status,
+    403,
+  );
+
+  // Authorized email without active allowlist row when required -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-admin-1',
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
+      adminRow: null,
+      requireAllowlistRow: true,
+    }).status,
+    403,
+  );
+
+  // Inactive allowlist row -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-admin-1',
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
+      adminRow: { id: 'a-1', email: AUTHORIZED_ADMIN_EMAIL, user_id: 'uid-admin-1', is_active: false },
+      requireAllowlistRow: true,
+    }).status,
+    403,
+  );
+
+  // Mismatched UID binding on allowlist row -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-attacker',
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
+      adminRow: { id: 'a-1', email: AUTHORIZED_ADMIN_EMAIL, user_id: 'uid-real-admin', is_active: true },
+      requireAllowlistRow: true,
+    }).status,
+    403,
+  );
+
+  // Allowlist row belonging to a different email -> 403
+  assert.equal(
+    evaluateSupabaseAdminAccess({
+      userId: 'uid-admin-1',
+      email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
+      adminRow: { id: 'a-2', email: 'rogue@example.com', user_id: 'uid-admin-1', is_active: true },
+      requireAllowlistRow: true,
+    }).status,
+    403,
+  );
+
+  // Authorized verified admin with matching active allowlist row -> 200
+  const okWithRow = evaluateSupabaseAdminAccess({
+    userId: 'uid-admin-1',
+    email: 'CREATIXSTUDIO9@gmail.com',
+    emailVerified: true,
+    adminRow: { id: 'a-1', email: AUTHORIZED_ADMIN_EMAIL, user_id: 'uid-admin-1', is_active: true },
+    requireAllowlistRow: true,
+  });
+  assert.equal(okWithRow.allowed, true);
+  assert.equal(okWithRow.status, 200);
+
+  // Authorized verified admin before UID is first bound -> 200
+  const okUnbound = evaluateSupabaseAdminAccess({
+    userId: 'uid-admin-1',
+    email: AUTHORIZED_ADMIN_EMAIL,
+    emailVerified: true,
+    adminRow: { id: 'a-1', email: AUTHORIZED_ADMIN_EMAIL, user_id: null, is_active: true },
+    requireAllowlistRow: true,
+  });
+  assert.equal(okUnbound.allowed, true);
+  assert.equal(okUnbound.status, 200);
+
+  // Authorized verified admin in anon-key-only mode -> 200
+  const okAnonMode = evaluateSupabaseAdminAccess({
+    userId: 'uid-admin-1',
+    email: AUTHORIZED_ADMIN_EMAIL,
+    emailVerified: true,
+    requireAllowlistRow: false,
+  });
+  assert.equal(okAnonMode.allowed, true);
+  assert.equal(okAnonMode.status, 200);
+});
+
 

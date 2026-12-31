@@ -30,7 +30,7 @@ import {
   SUBJECT_CATEGORIES,
   ZEBRA_EDIT_CATEGORIES,
 } from './data/catalog';
-import { adminApi, storefrontApi } from './lib/api';
+import { adminApi, customerApi, setCustomerToken, storefrontApi } from './lib/api';
 import { formatUsd } from './lib/usStates';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -98,6 +98,11 @@ function parseRouteFromLocation(): AppView {
   const params = new URLSearchParams(window.location.search);
 
   if (path === '/admin' || path.startsWith('/admin/')) return { name: 'admin' };
+  if (path === '/login' || path === '/login/') return { name: 'account', initialTab: 'login' };
+  if (path === '/signup' || path === '/signup/') return { name: 'account', initialTab: 'signup' };
+  if (path === '/reset-password' || path === '/reset-password/') {
+    return { name: 'account', initialTab: 'reset' };
+  }
   if (path === '/account' || path.startsWith('/account/')) return { name: 'account' };
   if (path === '/checkout') return { name: 'checkout' };
   if (path === '/order-confirmation') {
@@ -156,6 +161,9 @@ function pathForView(view: AppView): string {
     case 'order-confirmation':
       return `/order-confirmation?order=${encodeURIComponent(view.orderNumber)}`;
     case 'account':
+      if (view.initialTab === 'login') return '/login';
+      if (view.initialTab === 'signup') return '/signup';
+      if (view.initialTab === 'reset') return '/reset-password';
       return '/account';
     case 'admin':
       return '/admin';
@@ -260,7 +268,9 @@ export function App() {
   const [contactError, setContactError] = useState<string | null>(null);
   const [stockNotice, setStockNotice] = useState<string | null>(null);
   const [supabaseConfigured, setSupabaseConfigured] = useState(false);
+  const [supabaseAuthConfigured, setSupabaseAuthConfigured] = useState(false);
   const [customerUser, setCustomerUser] = useState<CustomerUser | null>(null);
+  const [authCallbackMessage, setAuthCallbackMessage] = useState<string | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(100);
   const [confirmState, setConfirmState] = useState<{
@@ -337,10 +347,69 @@ export function App() {
     adminApi
       .getAuthStatus()
       .then((status) => {
-        setSupabaseConfigured(Boolean(status.supabaseConfigured));
+        const dbReady = Boolean(status.supabaseConfigured);
+        setSupabaseConfigured(dbReady);
+        setSupabaseAuthConfigured(Boolean(status.supabaseAuthConfigured ?? dbReady));
       })
       .catch(() => undefined);
   }, [loadCatalog]);
+
+  // Handle Supabase Email Auth redirect hash tokens (confirmation, magic link, password recovery)
+  useEffect(() => {
+    const rawHash = window.location.hash;
+    if (!rawHash || rawHash.length < 2) return;
+    const hashParams = new URLSearchParams(rawHash.slice(1));
+    const accessToken = hashParams.get('access_token');
+    const authType = (hashParams.get('type') || '').toLowerCase();
+    const hashError = hashParams.get('error_description') || hashParams.get('error');
+
+    if (!accessToken && !hashError) return;
+
+    // Immediately strip sensitive tokens or error payloads from the URL fragment
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    if (hashError) {
+      setAuthCallbackMessage('This email link is invalid or has expired. Please request a new one.');
+      setView({ name: 'account', initialTab: authType === 'recovery' ? 'forgot' : 'login' });
+      return;
+    }
+
+    if (!accessToken) return;
+
+    let active = true;
+    setCustomerToken(accessToken);
+    customerApi
+      .me()
+      .then((res) => {
+        if (!active) return;
+        setCustomerUser(res.user);
+        setAuthCallbackMessage(
+          authType === 'recovery'
+            ? 'Email link verified. Choose a new password below.'
+            : authType === 'signup'
+              ? 'Your email address is verified and you are now signed in.'
+              : 'You are now signed in via your email link.',
+        );
+        const targetTab = authType === 'recovery' ? 'reset' : 'login';
+        setView({ name: 'account', initialTab: targetTab });
+        if (targetTab === 'reset') {
+          window.history.replaceState(null, '', '/reset-password');
+        } else {
+          window.history.replaceState(null, '', '/account');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setCustomerToken(null);
+        setCustomerUser(null);
+        setAuthCallbackMessage('That email link has expired. Please sign in or request a new link.');
+        setView({ name: 'account', initialTab: 'login' });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onPop = () => setView(parseRouteFromLocation());
@@ -701,10 +770,18 @@ export function App() {
         activeCollection.imageUrl ?? undefined,
       );
     } else if (view.name === 'account') {
+      const accountMeta =
+        view.initialTab === 'signup'
+          ? { title: 'Create Account | Zebra Creation', path: '/signup' }
+          : view.initialTab === 'reset'
+            ? { title: 'Reset Password | Zebra Creation', path: '/reset-password' }
+            : view.initialTab === 'login'
+              ? { title: 'Sign In | Zebra Creation', path: '/login' }
+              : { title: 'Orders & Account | Zebra Creation', path: '/account' };
       syncHeadSeo(
-        'Orders & Account | Zebra Creation',
-        'View your order history and track real-time US fulfillment status.',
-        '/account',
+        accountMeta.title,
+        'Sign in with your email, manage your Zebra Creation account, and track real-time US fulfillment status.',
+        accountMeta.path,
         true,
       );
     } else if (view.name === 'checkout' || view.name === 'admin' || view.name === 'order-confirmation') {
@@ -1894,6 +1971,10 @@ export function App() {
           >
             <CustomerAccountView
               supabaseConfigured={supabaseConfigured}
+              supabaseAuthConfigured={supabaseAuthConfigured}
+              initialTab={view.initialTab}
+              authCallbackMessage={authCallbackMessage}
+              onClearAuthCallbackMessage={() => setAuthCallbackMessage(null)}
               customerUser={customerUser}
               onCustomerAuthChange={setCustomerUser}
               onNavigateContact={() => navigate({ name: 'contact' })}
