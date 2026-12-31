@@ -1708,7 +1708,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Admin Inventory Manual Update
+  // Admin Inventory Manual Update — physical on-hand stock cannot undercut active holds.
   app.patch('/api/admin/inventory/:variantId', requireAdmin, async (req, res) => {
     const schema = z.object({
       quantity: z.number().int().min(0).max(100000),
@@ -1719,16 +1719,27 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid inventory quantity.' });
       return;
     }
-    const updated = await setVariantInventory(
-      String(req.params.variantId),
-      parsed.data.quantity,
-      parsed.data.lowStockThreshold,
-    );
-    if (!updated) {
-      res.status(404).json({ error: 'Variant inventory record not found.' });
-      return;
+    try {
+      const updated = await setVariantInventory(
+        String(req.params.variantId),
+        parsed.data.quantity,
+        parsed.data.lowStockThreshold,
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Variant inventory record not found.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        quantity: Math.max(0, updated.quantity_available - updated.quantity_reserved),
+        reserved: updated.quantity_reserved,
+        onHand: updated.quantity_available,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to update inventory.';
+      const status = /reserved|hold|active checkout/i.test(message) ? 409 : 500;
+      res.status(status).json({ error: message });
     }
-    res.json({ ok: true, quantity: updated.quantity_available });
   });
 
   // Admin Discounts CRUD
