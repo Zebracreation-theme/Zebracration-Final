@@ -196,7 +196,7 @@ export function App() {
     adminApi
       .getAuthStatus()
       .then((status) => {
-        setSupabaseConfigured(Boolean(status.supabaseConfigured));
+        setSupabaseConfigured(Boolean(status.supabaseAuthConfigured));
       })
       .catch(() => undefined);
   }, [loadCatalog]);
