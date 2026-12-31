@@ -12,6 +12,8 @@ import type {
   CustomerOrderSummary,
   CustomerUser,
   OrderTrackingDetails,
+  PaymentReconciliationCase,
+  PaymentReconciliationStatus,
 } from '../types/store';
 
 // Admin session token held strictly in JS memory (never written to localStorage/sessionStorage)
@@ -233,6 +235,14 @@ export const adminApi = {
       true,
     ),
   getOrders: () => apiFetch<{ orders: OrderRecord[] }>('/api/admin/orders', {}, true),
+  getPaymentReconciliations: () =>
+    apiFetch<{ cases: PaymentReconciliationCase[] }>('/api/admin/payment-reconciliations', {}, true),
+  resolvePaymentReconciliation: (id: string, status: Exclude<PaymentReconciliationStatus, 'needs_review'>, resolutionNotes: string) =>
+    apiFetch<{ ok: boolean; status: PaymentReconciliationStatus }>(
+      `/api/admin/payment-reconciliations/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify({ status, resolutionNotes }) },
+      true,
+    ),
   updateOrder: (id: string, patch: { orderStatus?: OrderStatus; trackingNumber?: string | null; notes?: string }) =>
     apiFetch<{ ok: boolean; orderStatus: OrderStatus }>(
       `/api/admin/orders/${encodeURIComponent(id)}`,
