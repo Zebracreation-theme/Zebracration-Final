@@ -18,10 +18,10 @@ Apply migrations in order using the Supabase CLI or reviewed SQL Editor executio
 - `20261230000002_harden_rls_policies.sql`
 - `20261230000003_transactional_rpcs_and_profile_security.sql`
 - `20261230000004_exact_payment_reconciliation.sql`
-- `20261231000005_inventory_reservations.sql`
-- `20261231000006_inventory_admin_safety.sql`
-- `20261231000007_durable_payment_reconciliation.sql`
-- `20261231000008_product_media_storage.sql`
+- `20261231011325_inventory_reservations.sql`
+- `20261231011514_inventory_admin_safety.sql`
+- `20261231120000_durable_payment_reconciliation.sql`
+- `20261231120100_product_media_storage.sql`
 
 Then run `supabase/seed.sql` once against the intended production project. It is written with conflict-safe inserts and seeds store settings, categories, products, product images, variants, stock, and discount data. Verify the resulting counts and confirm the storefront catalog is not empty.
 
