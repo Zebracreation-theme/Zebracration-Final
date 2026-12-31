@@ -96,7 +96,22 @@ export function CheckoutView({
       });
 
       if (result.redirectUrl) {
-        onClearCart();
+        if (paymentMethod === 'paypal') {
+          if (!result.orderId || !result.paypalOrderId) {
+            throw new Error('PayPal did not return the required order references. Please contact support before retrying payment.');
+          }
+          try {
+            // Keep only non-secret order references for the PayPal return capture step.
+            sessionStorage.setItem('zc-pending-paypal-order', JSON.stringify({
+              orderId: result.orderId,
+              orderNumber: result.orderNumber,
+            }));
+          } catch {
+            throw new Error('This browser could not save the pending PayPal order. Enable session storage and retry checkout.');
+          }
+        } else {
+          onClearCart();
+        }
         window.location.assign(result.redirectUrl);
         return;
       }
