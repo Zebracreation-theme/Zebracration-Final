@@ -82,7 +82,7 @@ BEGIN
     RAISE EXCEPTION 'Provider, currency or amount does not match the stored order';
   END IF;
   IF NULLIF(btrim(COALESCE(v_order.payment_reference_id, '')), '') IS NOT NULL
-     AND NULLIF(btrim(COALESCE(p_provider_order_id, '')), '') <> v_order.payment_reference_id THEN
+     AND NULLIF(btrim(COALESCE(p_provider_order_id, '')), '') IS DISTINCT FROM v_order.payment_reference_id THEN
     RAISE EXCEPTION 'Provider order reference does not match the stored order';
   END IF;
 
