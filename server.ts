@@ -586,14 +586,27 @@ async function startServer() {
 
       let customerUserId: string | null = null;
       const authHeader = req.headers.authorization;
-      if (isSupabaseConfigured() && authHeader?.startsWith('Bearer ')) {
-        try {
-          const sb = getSupabaseAdmin()!;
-          const { data } = await sb.auth.getUser(authHeader.slice(7).trim());
-          if (data.user?.id) customerUserId = data.user.id;
-        } catch {
-          // guest checkout continues normally
+      if (authHeader) {
+        if (!authHeader.startsWith('Bearer ') || !isSupabaseConfigured()) {
+          res.status(401).json({ error: 'Invalid customer session. Sign in again or continue as a guest.' });
+          return;
         }
+        const token = authHeader.slice(7).trim();
+        if (!token) {
+          res.status(401).json({ error: 'Invalid customer session. Sign in again or continue as a guest.' });
+          return;
+        }
+        const sb = getSupabaseAdmin()!;
+        const { data, error: authError } = await sb.auth.getUser(token);
+        if (authError || !data.user?.id || !data.user.email_confirmed_at) {
+          res.status(401).json({ error: 'Customer session is invalid or email is not verified. Sign in again or continue as a guest.' });
+          return;
+        }
+        if (data.user.email?.trim().toLowerCase() !== customer.email.trim().toLowerCase()) {
+          res.status(400).json({ error: 'Use the same email address as your signed-in customer account.' });
+          return;
+        }
+        customerUserId = data.user.id;
       }
 
       const now = new Date().toISOString();
