@@ -71,7 +71,7 @@ const BTS_FAQS = [
   {
     question: 'Can I shop by grade level or teaching subject?',
     answer:
-      'Yes — use the Shop by Teacher Role selector on this page to browse pieces suited for Preschool, Kindergarten, Elementary, Middle School, High School, Art, English, History, STEM, Librarians, and K-12 staff.',
+      'Yes — browse the Back to School navigation menu to find pieces suited for Preschool, Kindergarten, Elementary, Middle School, High School, Art, English, History, STEM, Librarians, and K-12 staff.',
   },
   {
     question: 'What sizes are available?',
