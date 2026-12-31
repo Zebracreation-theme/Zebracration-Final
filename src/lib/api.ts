@@ -1,3 +1,4 @@
+import { supabaseBrowser, getCustomerAuthRedirectUrl } from './supabaseBrowser';
 import type {
   AdminCustomerRecord,
   AdminOverview,
@@ -113,6 +114,42 @@ async function apiFetch<T>(
     throw err;
   }
   return json as T;
+}
+
+
+type SupabaseAuthErrorLike = {
+  message: string;
+  status?: number;
+  code?: string;
+};
+
+function throwSupabaseAuthError(error: SupabaseAuthErrorLike): never {
+  const authError = new Error(error.message) as Error & {
+    status?: number;
+    code?: string;
+    retryAfterSeconds?: number;
+  };
+  if (typeof error.status === 'number') {
+    authError.status = error.status;
+    if (error.status === 429) authError.retryAfterSeconds = 60;
+  }
+  if (error.code) authError.code = error.code;
+  throw authError;
+}
+
+function toCustomerUser(user: {
+  id: string;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  user_metadata?: Record<string, unknown>;
+}): CustomerUser {
+  const fullName = user.user_metadata?.full_name;
+  return {
+    id: user.id,
+    email: user.email ?? '',
+    fullName: typeof fullName === 'string' ? fullName : undefined,
+    emailVerified: Boolean(user.email_confirmed_at),
+  };
 }
 
 export interface CatalogResponse {
@@ -250,57 +287,140 @@ export const storefrontApi = {
 };
 
 export const customerApi = {
-  signup: (payload: { fullName: string; email: string; password: string }) =>
-    apiFetch<{
-      user: CustomerUser | null;
-      token: string | null;
-      confirmationRequired: boolean;
-    }>('/api/auth/customer/signup', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  login: (email: string, password: string) =>
-    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    }),
-  googleLogin: () =>
-    apiFetch<{ url: string }>('/api/auth/customer/google', {
-      method: 'POST',
-    }),
-  sendMagicLink: (email: string) =>
-    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/magic-link', {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    }),
-  exchangeCallback: (payload: { code?: string; token_hash?: string; type?: string }) =>
-    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/callback', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  verifyOtp: (email: string, token: string) =>
-    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/verify-otp', {
-      method: 'POST',
-      body: JSON.stringify({ email, token }),
-    }),
-  forgotPassword: (email: string) =>
-    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/forgot-password', {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    }),
-  resendVerification: (email: string) =>
-    apiFetch<{ ok: boolean; message: string }>('/api/auth/customer/resend-verification', {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    }),
-  updatePassword: (password: string) =>
-    apiFetch<{ ok: boolean; message: string }>(
-      '/api/auth/customer/update-password',
-      { method: 'POST', body: JSON.stringify({ password }) },
-      'customer',
-    ),
-  logout: () => apiFetch<{ ok: boolean }>('/api/auth/customer/logout', { method: 'POST' }, 'customer'),
-  me: () => apiFetch<{ user: CustomerUser }>('/api/auth/customer/me', {}, 'customer'),
+  signup: async (payload: { fullName: string; email: string; password: string }) => {
+    const { data, error } = await supabaseBrowser.auth.signUp({
+      email: payload.email.trim().toLowerCase(),
+      password: payload.password,
+      options: {
+        data: { full_name: payload.fullName.trim() },
+        emailRedirectTo: getCustomerAuthRedirectUrl(),
+      },
+    });
+    if (error) throwSupabaseAuthError(error);
+    if (data.session?.access_token && data.user) {
+      setCustomerToken(data.session.access_token);
+    }
+    return {
+      user: data.user ? toCustomerUser(data.user) : null,
+      token: data.session?.access_token ?? null,
+      confirmationRequired: !data.session,
+    };
+  },
+  login: async (email: string, password: string) => {
+    const { data, error } = await supabaseBrowser.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    if (error) throwSupabaseAuthError(error);
+    if (!data.session?.access_token || !data.user) {
+      throw new Error('Supabase did not return a customer session.');
+    }
+    setCustomerToken(data.session.access_token);
+    return { token: data.session.access_token, user: toCustomerUser(data.user) };
+  },
+  googleLogin: async () => {
+    const { data, error } = await supabaseBrowser.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: getCustomerAuthRedirectUrl() },
+    });
+    if (error) throwSupabaseAuthError(error);
+    if (!data.url) throw new Error('Supabase did not return a Google authorization URL.');
+    return { url: data.url };
+  },
+  sendMagicLink: async (email: string) => {
+    const { error } = await supabaseBrowser.auth.signInWithOtp({
+      email: email.trim().toLowerCase(),
+      options: {
+        emailRedirectTo: getCustomerAuthRedirectUrl(),
+        shouldCreateUser: true,
+      },
+    });
+    if (error) throwSupabaseAuthError(error);
+    return {
+      ok: true,
+      message: 'We sent a secure magic sign-in link to your email address.',
+    };
+  },
+  exchangeCallback: async (payload: { code?: string; token_hash?: string; type?: string }) => {
+    const result = payload.code
+      ? await supabaseBrowser.auth.exchangeCodeForSession(payload.code)
+      : payload.token_hash
+        ? await supabaseBrowser.auth.verifyOtp({
+            token_hash: payload.token_hash,
+            type: (payload.type || 'magiclink') as Parameters<
+              typeof supabaseBrowser.auth.verifyOtp
+            >[0]['type'],
+          })
+        : null;
+    if (!result) throw new Error('Authentication callback did not include a code or token.');
+    if (result.error) throwSupabaseAuthError(result.error);
+    const session = result.data.session;
+    const user = result.data.user ?? session?.user;
+    if (!session?.access_token || !user) {
+      throw new Error('Supabase did not return an authenticated customer session.');
+    }
+    setCustomerToken(session.access_token);
+    return { token: session.access_token, user: toCustomerUser(user) };
+  },
+  verifyOtp: async (email: string, token: string) => {
+    const { data, error } = await supabaseBrowser.auth.verifyOtp({
+      email: email.trim().toLowerCase(),
+      token: token.trim(),
+      type: 'email',
+    });
+    if (error) throwSupabaseAuthError(error);
+    if (!data.session?.access_token || !data.user) {
+      throw new Error('Supabase did not return a verified customer session.');
+    }
+    setCustomerToken(data.session.access_token);
+    return { token: data.session.access_token, user: toCustomerUser(data.user) };
+  },
+  forgotPassword: async (email: string) => {
+    const redirectTo =
+      typeof window === 'undefined'
+        ? 'https://zebracreation.store/reset-password'
+        : new URL('/reset-password', window.location.origin).toString();
+    const { error } = await supabaseBrowser.auth.resetPasswordForEmail(
+      email.trim().toLowerCase(),
+      { redirectTo },
+    );
+    if (error) throwSupabaseAuthError(error);
+    return {
+      ok: true,
+      message: 'If an account matches that email, we sent a password reset link.',
+    };
+  },
+  resendVerification: async (email: string) => {
+    const { error } = await supabaseBrowser.auth.resend({
+      type: 'signup',
+      email: email.trim().toLowerCase(),
+      options: { emailRedirectTo: getCustomerAuthRedirectUrl() },
+    });
+    if (error) throwSupabaseAuthError(error);
+    return {
+      ok: true,
+      message: 'If that email is pending verification, a new confirmation link has been sent.',
+    };
+  },
+  updatePassword: async (password: string) => {
+    const { data, error } = await supabaseBrowser.auth.updateUser({ password });
+    if (error) throwSupabaseAuthError(error);
+    if (!data.user) throw new Error('Supabase did not confirm the password update.');
+    return { ok: true, message: 'Your password has been updated.' };
+  },
+  logout: async () => {
+    const { error } = await supabaseBrowser.auth.signOut();
+    if (error) throwSupabaseAuthError(error);
+    setCustomerToken(null);
+    return { ok: true };
+  },
+  me: async () => {
+    // The explicit JWT fallback keeps existing customer sessions valid during rollout.
+    const { data, error } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+    if (error) throwSupabaseAuthError(error);
+    if (!data.user) throw new Error('Customer session is not authenticated.');
+    return { user: toCustomerUser(data.user) };
+  },
   updateProfile: (fullName: string) =>
     apiFetch<{ user: CustomerUser }>(
       '/api/auth/customer/profile',
