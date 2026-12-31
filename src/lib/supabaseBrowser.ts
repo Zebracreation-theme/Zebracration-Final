@@ -3,7 +3,6 @@ import { createClient } from '@supabase/supabase-js';
 type BrowserBuildEnv = {
   VITE_SUPABASE_URL?: string;
   VITE_SUPABASE_ANON_KEY?: string;
-  VITE_AUTH_REDIRECT_URL?: string;
 };
 
 // import.meta.env is injected by Vite in production builds and may be absent in
@@ -17,8 +16,6 @@ const publishableKey =
   'sb_publishable_2R4p_tm7HDJxLSsjRbogsQ_nVE4KPqZ';
 
 export function getCustomerAuthRedirectUrl(): string {
-  const configured = buildEnv?.VITE_AUTH_REDIRECT_URL?.trim();
-  if (configured) return configured;
   // Supabase logs confirm the canonical site root is an allowed production redirect.
   // App.tsx processes the PKCE code from the query string on any route, including "/".
   return 'https://zebracreation.store/';
