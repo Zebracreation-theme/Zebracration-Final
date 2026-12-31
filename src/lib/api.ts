@@ -71,7 +71,11 @@ async function apiFetch<T>(
   }
   if (!res.ok) {
     const errBody = json as { error?: string; code?: string };
-    const errMsg = errBody?.error || `Request failed (${res.status})`;
+    const errMsg =
+      errBody?.error ||
+      (res.status === 405
+        ? 'The backend API rejected this request method (405). Open the live full-stack app URL rather than a static preview so server login routes are active.'
+        : `Request failed (${res.status})`);
     const err = new Error(errMsg) as Error & { status?: number; code?: string };
     err.status = res.status;
     if (errBody?.code) err.code = errBody.code;

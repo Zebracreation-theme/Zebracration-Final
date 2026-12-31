@@ -1572,6 +1572,13 @@ async function startServer() {
         },
       });
       if (error) {
+        if (error.status === 429 || error.message.toLowerCase().includes('rate limit')) {
+          res.status(429).json({
+            error:
+              'Email sending limit reached in Supabase. Please wait about an hour and try again, or configure Custom SMTP in your Supabase Auth settings.',
+          });
+          return;
+        }
         res.status(400).json({ error: error.message });
         return;
       }
@@ -1682,6 +1689,13 @@ async function startServer() {
         },
       });
       if (error) {
+        if (error.status === 429 || error.message.toLowerCase().includes('rate limit')) {
+          res.status(429).json({
+            error:
+              'Email sending limit reached in Supabase. Please wait about an hour and try again, or configure Custom SMTP in your Supabase Auth settings.',
+          });
+          return;
+        }
         res.status(400).json({ error: error.message });
         return;
       }
@@ -1762,8 +1776,11 @@ async function startServer() {
       const { error } = await sbAuth.auth.resetPasswordForEmail(parsed.data.email.toLowerCase(), {
         redirectTo,
       });
-      if (error && error.status === 429) {
-        res.status(429).json({ error: 'Please wait a moment before requesting another reset email.' });
+      if (error && (error.status === 429 || error.message.toLowerCase().includes('rate limit'))) {
+        res.status(429).json({
+          error:
+            'Email sending limit reached in Supabase. Please wait about an hour and try again, or configure Custom SMTP in your Supabase Auth settings.',
+        });
         return;
       }
       res.json({
@@ -1799,8 +1816,11 @@ async function startServer() {
         email: parsed.data.email.toLowerCase(),
         options: { emailRedirectTo: redirectTo },
       });
-      if (error && error.status === 429) {
-        res.status(429).json({ error: 'Please wait a moment before requesting another verification email.' });
+      if (error && (error.status === 429 || error.message.toLowerCase().includes('rate limit'))) {
+        res.status(429).json({
+          error:
+            'Email sending limit reached in Supabase. Please wait about an hour and try again, or configure Custom SMTP in your Supabase Auth settings.',
+        });
         return;
       }
       res.json({
