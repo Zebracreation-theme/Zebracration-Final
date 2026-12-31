@@ -18,6 +18,9 @@ import {
   getSupabaseAdmin,
   createSupabaseAuthClient,
   findOrderWithItemsByNumber,
+  reserveOrderInventory,
+  releaseOrderInventory,
+  expireOrderInventoryReservations,
   isSupabaseConfigured,
   readStore,
   saveAdminRecord,
@@ -555,6 +558,8 @@ async function startServer() {
       return;
     }
 
+    let orderForCleanup: DbOrder | null = null;
+    let paymentSessionCreated = false;
     try {
       // Enforce server-side geo block on checkout when enabled
       const state = await readStore();
@@ -654,6 +659,18 @@ async function startServer() {
         order: dbOrder,
         items: dbItems,
       });
+      orderForCleanup = savedOrder;
+
+      const reservation = await reserveOrderInventory(savedOrder.id, 120);
+      if (reservation.status !== 'reserved' && reservation.status !== 'already_reserved') {
+        const message = reservation.message ||
+          (reservation.status === 'insufficient_stock'
+            ? 'Some selected items are no longer available in the requested quantity.'
+            : 'Unable to reserve inventory for this checkout. Please refresh your cart.');
+        await updateOrderRecord(savedOrder.id, { payment_status: 'failed', order_status: 'Cancelled' });
+        res.status(reservation.status === 'insufficient_stock' ? 409 : 503).json({ error: message });
+        return;
+      }
 
       const origin = resolveAppOrigin(req);
       const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(savedOrder.order_number)}`;
@@ -661,6 +678,8 @@ async function startServer() {
 
       if (paymentMethod === 'paypal') {
         const pp = await createPayPalOrder(savedOrder, confirmationUrl, cancelUrl);
+        if (!pp.approvalUrl) throw new Error('PayPal did not return a checkout approval URL.');
+        paymentSessionCreated = true;
         await updateOrderRecord(savedOrder.id, { payment_reference_id: pp.paypalOrderId });
         res.status(201).json({
           orderId: savedOrder.id,
@@ -677,6 +696,8 @@ async function startServer() {
 
       if (paymentMethod === 'stripe') {
         const session = await createStripeCheckoutSession(savedOrder, confirmationUrl, cancelUrl);
+        if (!session.url) throw new Error('Stripe did not return a checkout URL.');
+        paymentSessionCreated = true;
         await updateOrderRecord(savedOrder.id, { payment_reference_id: session.sessionId });
         res.status(201).json({
           orderId: savedOrder.id,
@@ -696,6 +717,8 @@ async function startServer() {
         cancelUrl,
         `${origin}/api/webhooks/payoneer`,
       );
+      if (!pn.redirectUrl) throw new Error('Payoneer did not return a checkout URL.');
+      paymentSessionCreated = true;
       await updateOrderRecord(savedOrder.id, { payment_reference_id: pn.longId });
       res.status(201).json({
         orderId: savedOrder.id,
@@ -707,6 +730,20 @@ async function startServer() {
       });
     } catch (err) {
       console.error('Checkout creation error:', err);
+      if (orderForCleanup && !paymentSessionCreated) {
+        try {
+          await releaseOrderInventory(orderForCleanup.id);
+          await updateOrderRecord(orderForCleanup.id, {
+            payment_status: 'failed',
+            order_status: 'Cancelled',
+          });
+        } catch (cleanupError) {
+          console.error('Checkout reservation cleanup failed:', {
+            orderId: orderForCleanup.id,
+            error: cleanupError instanceof Error ? cleanupError.message : 'Unknown cleanup error',
+          });
+        }
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to start payment session.' });
     }
   });
@@ -785,7 +822,19 @@ async function startServer() {
         return;
       }
       if (result.errorReason) {
-        res.status(400).json({ error: result.errorReason });
+        const manualReview = result.status === 'reservation_expired';
+        if (manualReview) {
+          console.error('Captured PayPal payment requires manual inventory/payment review:', {
+            orderId: order.id,
+            captureId: capture.captureId,
+          });
+        }
+        res.status(manualReview ? 409 : 400).json({
+          error: manualReview
+            ? 'PayPal captured the payment, but the inventory hold expired. Do not pay again; contact support with your order number.'
+            : result.errorReason,
+          manualReview,
+        });
         return;
       }
       if (!result.order) {
@@ -846,8 +895,15 @@ async function startServer() {
             currency,
             rawPayload: event,
           });
-          if (result.errorReason) {
-            console.warn('PayPal webhook rejected mismatch:', result.errorReason);
+          if (result.errorReason || result.insufficientStock || !result.order) {
+            console.error('PayPal captured payment could not be reconciled; manual review required:', {
+              orderId,
+              captureId,
+              status: result.status,
+              reason: result.errorReason || result.insufficientStock || 'Order not found',
+            });
+            res.status(500).json({ received: false, manualReview: true, status: result.status });
+            return;
           }
           res.json({ received: true, status: result.status });
           return;
@@ -904,8 +960,15 @@ async function startServer() {
             currency,
             rawPayload: { eventId: event.id, sessionId: session.id, paymentStatus: session.payment_status },
           });
-          if (result.errorReason) {
-            console.warn('Stripe webhook rejected mismatch:', result.errorReason);
+          if (result.errorReason || result.insufficientStock || !result.order) {
+            console.error('Stripe paid checkout could not be reconciled; manual review required:', {
+              orderId,
+              sessionId: session.id,
+              status: result.status,
+              reason: result.errorReason || result.insufficientStock || 'Order not found',
+            });
+            res.status(500).json({ received: false, manualReview: true, status: result.status });
+            return;
           }
           res.json({ received: true, status: result.status });
           return;
@@ -950,8 +1013,15 @@ async function startServer() {
           currency,
           rawPayload: payload as Record<string, unknown>,
         });
-        if (result.errorReason) {
-          console.warn('Payoneer webhook rejected mismatch:', result.errorReason);
+        if (result.errorReason || result.insufficientStock || !result.order) {
+          console.error('Payoneer charged transaction could not be reconciled; manual review required:', {
+            orderId,
+            providerReference: longId,
+            status: result.status,
+            reason: result.errorReason || result.insufficientStock || 'Order not found',
+          });
+          res.status(500).json({ received: false, manualReview: true, status: result.status });
+          return;
         }
         res.json({ received: true, status: result.status });
         return;
@@ -1542,6 +1612,7 @@ async function startServer() {
         id: `inv-${vid}`,
         variant_id: vid,
         quantity_available: v.stock,
+        quantity_reserved: 0,
         low_stock_threshold: v.lowStockThreshold ?? 5,
         updated_at: now,
       });
@@ -1908,6 +1979,17 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Zebra Creation US Storefront server running on http://0.0.0.0:${PORT} (storage: ${getStorageMode()})`);
   });
+
+  if (isSupabaseConfigured()) {
+    const cleanupExpiredReservations = () => {
+      void expireOrderInventoryReservations().catch((err) => {
+        console.error('Inventory reservation expiry job failed:', err instanceof Error ? err.message : err);
+      });
+    };
+    cleanupExpiredReservations();
+    const cleanupTimer = setInterval(cleanupExpiredReservations, 5 * 60_000);
+    cleanupTimer.unref();
+  }
 }
 
 startServer().catch((err) => {
