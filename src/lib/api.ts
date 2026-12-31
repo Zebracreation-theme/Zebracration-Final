@@ -76,9 +76,18 @@ async function apiFetch<T>(
       (res.status === 405
         ? 'The backend API rejected this request method (405). Open the live full-stack app URL rather than a static preview so server login routes are active.'
         : `Request failed (${res.status})`);
-    const err = new Error(errMsg) as Error & { status?: number; code?: string };
+    const retryAfterHeader = res.headers.get('Retry-After');
+    const retryAfterSeconds = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : undefined;
+    const err = new Error(errMsg) as Error & {
+      status?: number;
+      code?: string;
+      retryAfterSeconds?: number;
+    };
     err.status = res.status;
     if (errBody?.code) err.code = errBody.code;
+    if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds! > 0) {
+      err.retryAfterSeconds = retryAfterSeconds;
+    }
     throw err;
   }
   return json as T;

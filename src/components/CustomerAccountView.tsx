@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowLeft,
@@ -98,6 +98,16 @@ export function CustomerAccountView({
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
+  const [recoveryCooldownSeconds, setRecoveryCooldownSeconds] = useState(0);
+  const recoveryRequestInFlight = useRef(false);
+
+  useEffect(() => {
+    if (recoveryCooldownSeconds <= 0) return;
+    const timeout = window.setTimeout(() => {
+      setRecoveryCooldownSeconds((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => window.clearTimeout(timeout);
+  }, [recoveryCooldownSeconds]);
 
   // Orders & Profile state
   const [orders, setOrders] = useState<CustomerOrderSummary[]>([]);
@@ -272,6 +282,14 @@ export function CustomerAccountView({
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const isRecoveryRequest = authMode === 'forgot';
+    if (
+      isRecoveryRequest &&
+      (recoveryRequestInFlight.current || recoveryCooldownSeconds > 0)
+    ) {
+      return;
+    }
+    if (isRecoveryRequest) recoveryRequestInFlight.current = true;
     setAuthError(null);
     setAuthInfo(null);
     setAuthSubmitting(true);
@@ -324,6 +342,7 @@ export function CustomerAccountView({
       } else if (authMode === 'forgot') {
         const cleanEmail = authEmail.trim().toLowerCase();
         const res = await customerApi.forgotPassword(cleanEmail);
+        setRecoveryCooldownSeconds(60);
         setAuthInfo(
           res.message ||
             'If an account exists for that email address, a password reset link has been sent.',
@@ -349,11 +368,23 @@ export function CustomerAccountView({
     } catch (err) {
       const code = getApiErrorCode(err);
       const message = err instanceof Error ? err.message : 'Authentication failed.';
-      setAuthError(message);
+      const status = err && typeof err === 'object' && 'status' in err
+        ? Number((err as { status?: unknown }).status)
+        : 0;
+      if (isRecoveryRequest && status === 429) {
+        const retryAfter = err && typeof err === 'object' && 'retryAfterSeconds' in err
+          ? Number((err as { retryAfterSeconds?: unknown }).retryAfterSeconds)
+          : 0;
+        setRecoveryCooldownSeconds(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60);
+        setAuthError('Supabase is temporarily limiting password reset emails. Please wait for the countdown before trying again. The limit may remain active longer if the project email quota is exhausted.');
+      } else {
+        setAuthError(message);
+      }
       if (code === 'email_not_confirmed') {
         setNeedsVerificationEmail(authEmail.trim().toLowerCase());
       }
     } finally {
+      if (isRecoveryRequest) recoveryRequestInFlight.current = false;
       setAuthSubmitting(false);
     }
   };
@@ -873,7 +904,7 @@ export function CustomerAccountView({
                   <button
                     type="submit"
                     className="zc-btn zc-btn--full"
-                    disabled={authSubmitting}
+                    disabled={authSubmitting || (authMode === 'forgot' && recoveryCooldownSeconds > 0)}
                   >
                     {authMode === 'magic-link' ? (
                       <Mail size={16} aria-hidden="true" />
@@ -896,6 +927,11 @@ export function CustomerAccountView({
                                 : 'Sign In with Email'}
                     </span>
                   </button>
+                  {authMode === 'forgot' && recoveryCooldownSeconds > 0 && (
+                    <p className="zc-auth-info" role="status" aria-live="polite">
+                      You can request another reset email in {recoveryCooldownSeconds} second{recoveryCooldownSeconds === 1 ? '' : 's'}.
+                    </p>
+                  )}
                 </form>
 
                 <div className="zc-auth-links">

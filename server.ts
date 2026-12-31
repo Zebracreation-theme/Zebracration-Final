@@ -1779,7 +1779,7 @@ async function startServer() {
       if (error && (error.status === 429 || error.message.toLowerCase().includes('rate limit'))) {
         res.status(429).json({
           error:
-            'Email sending limit reached in Supabase. Please wait about an hour and try again, or configure Custom SMTP in your Supabase Auth settings.',
+            'Supabase is temporarily limiting password reset emails. Please try again later, or configure Custom SMTP in your Supabase Auth settings.',
         });
         return;
       }
