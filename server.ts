@@ -10,10 +10,12 @@ import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import {
   createOrderRecord,
+  createSupabaseAuthClient,
   deleteCategoryById,
   deleteDiscountRuleById,
   deleteProductById,
   finalizePaidOrder,
+  findOrderWithItemsByNumber,
   getOrdersForCustomer,
   getStorageMode,
   getSupabaseAdmin,
@@ -66,6 +68,12 @@ import {
 import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml } from './server/seo.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
 import type { DbOrder, DbOrderItem, DbProductImage, DbProductVariant, DbInventory } from './server/types.ts';
+import type {
+  CustomerOrderSummary,
+  OrderTrackingCarrier,
+  OrderTrackingDetails,
+  OrderTrackingStep,
+} from './src/types/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -898,44 +906,237 @@ async function startServer() {
   });
 
   // Public Order Status Lookup — require both the unpredictable order number and matching customer email.
-  const orderLookupSchema = z.object({
+  const lookupOrderSchema = z.object({
     orderNumber: z.string().trim().min(1).max(80),
     email: z.string().trim().email().max(180),
   });
 
-  // POST keeps the customer's email out of URL history, referrer headers, and routine URL logs.
-  app.post('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
-    const parsed = orderLookupSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'A valid order number and customer email are required.' });
-      return;
+  function inferUsCarrier(trackingNumber: string | null): OrderTrackingCarrier | null {
+    const raw = trackingNumber?.trim();
+    if (!raw) return null;
+    const cleaned = raw.replace(/\s+/g, '');
+    if (/^1Z[A-Z0-9]{16}$/i.test(cleaned)) {
+      return {
+        name: 'UPS',
+        trackingUrl: `https://www.ups.com/track?tracknum=${encodeURIComponent(cleaned)}`,
+      };
+    }
+    if (/^(94|92|93|95|82)\d{18,22}$/.test(cleaned) || /^[A-Z]{2}\d{9}US$/i.test(cleaned)) {
+      return {
+        name: 'USPS',
+        trackingUrl: `https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(cleaned)}`,
+      };
+    }
+    if (/^\d{12}$|^\d{15}$|^\d{20}$|^\d{22}$/.test(cleaned)) {
+      return {
+        name: 'FedEx',
+        trackingUrl: `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(cleaned)}`,
+      };
+    }
+    return { name: 'US Carrier', trackingUrl: null };
+  }
+
+  function buildOrderTrackingPayload(
+    order: DbOrder,
+    items: DbOrderItem[],
+    supportEmail: string,
+    includeFullAddress: boolean,
+  ): OrderTrackingDetails {
+    const status = order.order_status;
+    const stageOrder: Array<'Pending' | 'Paid' | 'Processing' | 'Shipped' | 'Delivered'> = [
+      'Pending',
+      'Paid',
+      'Processing',
+      'Shipped',
+      'Delivered',
+    ];
+    const isHalted = status === 'Cancelled' || status === 'Refunded';
+    const currentIndex = isHalted ? -1 : stageOrder.indexOf(status);
+
+    const baseSteps: Array<{
+      key: OrderTrackingStep['key'];
+      label: string;
+      description: string;
+    }> = [
+      {
+        key: 'placed',
+        label: 'Order Placed',
+        description: 'We received your order details and reserved stock.',
+      },
+      {
+        key: 'paid',
+        label: 'Payment Confirmed',
+        description: 'Payment has been verified for fulfillment.',
+      },
+      {
+        key: 'processing',
+        label: 'Preparing Shipment',
+        description: 'Our team is inspecting, folding, and packing your pieces.',
+      },
+      {
+        key: 'shipped',
+        label: 'Shipped',
+        description: 'Your parcel has been handed off to the US carrier.',
+      },
+      {
+        key: 'delivered',
+        label: 'Delivered',
+        description: 'Delivered to your US shipping destination.',
+      },
+    ];
+
+    const timeline: OrderTrackingStep[] = isHalted
+      ? [
+          {
+            ...baseSteps[0],
+            state: 'complete',
+            timestamp: order.created_at,
+          },
+          {
+            key: status === 'Cancelled' ? 'cancelled' : 'refunded',
+            label: status === 'Cancelled' ? 'Order Cancelled' : 'Order Refunded',
+            description:
+              status === 'Cancelled'
+                ? 'This order was cancelled before final delivery.'
+                : 'This order has been refunded to the original payment method.',
+            state: 'halted',
+            timestamp: order.updated_at,
+          },
+        ]
+      : baseSteps.map((step, idx) => {
+          let state: OrderTrackingStep['state'] = 'upcoming';
+          if (idx < currentIndex || (status === 'Delivered' && idx === currentIndex)) {
+            state = 'complete';
+          } else if (idx === currentIndex) {
+            state = 'current';
+          }
+          const timestamp =
+            idx === 0
+              ? order.created_at
+              : idx === currentIndex
+                ? order.updated_at
+                : idx < currentIndex
+                  ? order.updated_at
+                  : null;
+          return { ...step, state, timestamp };
+        });
+
+    let estimatedWindow = '5–7 business days after payment confirmation';
+    if (status === 'Paid' || status === 'Processing') {
+      estimatedWindow = 'Packing now — estimated delivery in 4–6 business days';
+    } else if (status === 'Shipped') {
+      estimatedWindow = 'In transit — typically arrives in 2–5 business days';
+    } else if (status === 'Delivered') {
+      estimatedWindow = 'Delivered';
+    } else if (status === 'Cancelled') {
+      estimatedWindow = 'Cancelled';
+    } else if (status === 'Refunded') {
+      estimatedWindow = 'Refunded';
     }
 
-    const orderNumber = parsed.data.orderNumber.toUpperCase();
-    const email = parsed.data.email.toLowerCase();
+    return {
+      orderNumber: order.order_number,
+      paymentStatus: order.payment_status,
+      orderStatus: order.order_status,
+      paymentMethod: order.payment_method,
+      subtotal: Number(order.subtotal),
+      discountTotal: Number(order.discount_total),
+      shippingAmount: Number(order.shipping_amount),
+      taxAmount: Number(order.tax_amount),
+      totalAmount: Number(order.total_amount),
+      currency: 'USD',
+      trackingNumber: order.tracking_number,
+      carrier: inferUsCarrier(order.tracking_number),
+      estimatedWindow,
+      destination: includeFullAddress
+        ? {
+            city: order.shipping_city,
+            state: order.shipping_state,
+            country: 'US',
+            name: order.customer_name,
+            address: order.shipping_address,
+            zip: order.shipping_zip,
+          }
+        : {
+            city: order.shipping_city,
+            state: order.shipping_state,
+            country: 'US',
+          },
+      items: items.map((item) => ({
+        id: item.id,
+        orderId: item.order_id,
+        productId: item.product_id,
+        variantId: item.variant_id,
+        productTitle: item.product_title,
+        productImage: item.product_image,
+        sku: item.sku,
+        size: item.size,
+        color: item.color,
+        quantity: Number(item.quantity),
+        unitPrice: Number(item.unit_price),
+        discountAmount: Number(item.discount_amount),
+        lineTotal: Number(item.line_total),
+      })),
+      timeline,
+      createdAt: order.created_at,
+      updatedAt: order.updated_at,
+      supportEmail,
+      refreshedAt: new Date().toISOString(),
+    };
+  }
 
+  // POST keeps the customer's email out of URL history, referrer headers, and routine URL logs.
+  app.post('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
+    const parsed = lookupOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter both order number and email.' });
+      return;
+    }
     try {
-      const state = await readStore();
-      const order = state.orders.find((o) => o.order_number.toUpperCase() === orderNumber);
-
-      // Use the same response for unknown order numbers and email mismatches to prevent enumeration.
-      if (!order || order.customer_email.trim().toLowerCase() !== email) {
-        res.status(404).json({ error: 'Order not found. Check the order number and email address.' });
+      const found = await findOrderWithItemsByNumber(parsed.data.orderNumber);
+      const expectedEmail = parsed.data.email.toLowerCase();
+      if (!found || !safeCompareStrings(found.order.customer_email.toLowerCase(), expectedEmail)) {
+        res.status(404).json({ error: 'We could not find an order matching that order number and email.' });
         return;
       }
-
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
-        orderNumber: order.order_number,
-        paymentStatus: order.payment_status,
-        orderStatus: order.order_status,
-        totalAmount: order.total_amount,
-        currency: order.currency,
-        paymentMethod: order.payment_method,
-        createdAt: order.created_at,
+        tracking: buildOrderTrackingPayload(found.order, found.items, found.supportEmail, false),
       });
     } catch (err) {
       console.error('Order lookup error:', err);
-      res.status(500).json({ error: 'Unable to look up this order right now.' });
+      res.status(500).json({ error: 'Unable to look up order status right now.' });
+    }
+  });
+
+  // Backwards-compatible GET lookup — strictly enforces BOTH orderNumber AND email match
+  app.get('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
+    const orderNumber = String(req.query.orderNumber ?? '').trim().toUpperCase();
+    const email = String(req.query.email ?? '').trim().toLowerCase();
+    if (!orderNumber || !email) {
+      res.status(400).json({ error: 'Both order number and email address are required.' });
+      return;
+    }
+    try {
+      const found = await findOrderWithItemsByNumber(orderNumber);
+      if (!found || !safeCompareStrings(found.order.customer_email.toLowerCase(), email)) {
+        res.status(404).json({ error: 'We could not find an order matching that order number and email.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        orderNumber: found.order.order_number,
+        paymentStatus: found.order.payment_status,
+        orderStatus: found.order.order_status,
+        totalAmount: found.order.total_amount,
+        currency: found.order.currency,
+        paymentMethod: found.order.payment_method,
+        createdAt: found.order.created_at,
+        updatedAt: found.order.updated_at,
+      });
+    } catch (err) {
+      console.error('Order lookup GET error:', err);
+      res.status(500).json({ error: 'Unable to look up order status right now.' });
     }
   });
 
@@ -958,21 +1159,26 @@ async function startServer() {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid signup fields.' });
       return;
     }
-    const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb.auth.signUp({
-      email: parsed.data.email.toLowerCase(),
-      password: parsed.data.password,
-      options: { data: { full_name: parsed.data.fullName } },
-    });
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
+    try {
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data, error } = await sbAuth.auth.signUp({
+        email: parsed.data.email.toLowerCase(),
+        password: parsed.data.password,
+        options: { data: { full_name: parsed.data.fullName } },
+      });
+      if (error) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      res.status(201).json({
+        user: data.user ? { id: data.user.id, email: data.user.email } : null,
+        token: data.session?.access_token ?? null,
+        confirmationRequired: !data.session,
+      });
+    } catch (err) {
+      console.error('Customer signup error:', err);
+      res.status(500).json({ error: 'Unable to create your account right now.' });
     }
-    res.status(201).json({
-      user: data.user ? { id: data.user.id, email: data.user.email } : null,
-      token: data.session?.access_token ?? null,
-      confirmationRequired: !data.session,
-    });
   });
 
   app.post('/api/auth/customer/login', authLimiter, async (req, res) => {
@@ -991,19 +1197,24 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid credentials.' });
       return;
     }
-    const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb.auth.signInWithPassword({
-      email: parsed.data.email.toLowerCase(),
-      password: parsed.data.password,
-    });
-    if (error || !data.session || !data.user) {
-      res.status(401).json({ error: 'Invalid email or password.' });
-      return;
+    try {
+      const sbAuth = createSupabaseAuthClient()!;
+      const { data, error } = await sbAuth.auth.signInWithPassword({
+        email: parsed.data.email.toLowerCase(),
+        password: parsed.data.password,
+      });
+      if (error || !data.session || !data.user) {
+        res.status(401).json({ error: 'Invalid email or password.' });
+        return;
+      }
+      res.json({
+        token: data.session.access_token,
+        user: { id: data.user.id, email: data.user.email },
+      });
+    } catch (err) {
+      console.error('Customer login error:', err);
+      res.status(500).json({ error: 'Unable to sign in right now.' });
     }
-    res.json({
-      token: data.session.access_token,
-      user: { id: data.user.id, email: data.user.email },
-    });
   });
 
   app.get('/api/customer/orders', async (req, res) => {
@@ -1016,18 +1227,73 @@ async function startServer() {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
-    if (error || !data.user?.id) {
-      res.status(401).json({ error: 'Invalid or expired session.' });
-      return;
-    }
     try {
-      const orders = await getOrdersForCustomer(data.user.id);
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const rawOrders = await getOrdersForCustomer(data.user.id);
+      const orders: CustomerOrderSummary[] = rawOrders.map((order) => ({
+        id: order.id,
+        orderNumber: order.order_number,
+        orderStatus: order.order_status,
+        paymentStatus: order.payment_status,
+        paymentMethod: order.payment_method,
+        totalAmount: Number(order.total_amount),
+        currency: 'USD',
+        itemCount: order.items.reduce((sum, item) => sum + Number(item.quantity), 0),
+        trackingNumber: order.tracking_number,
+        destinationCity: order.shipping_city,
+        destinationState: order.shipping_state,
+        createdAt: order.created_at,
+        updatedAt: order.updated_at,
+        previewImage: order.items[0]?.product_image || null,
+        previewTitle: order.items[0]?.product_title || 'Zebra Creation Order',
+      }));
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ orders });
     } catch (err) {
       console.error('Customer orders lookup error:', err);
       res.status(500).json({ error: 'Unable to load customer orders.' });
+    }
+  });
+
+  app.get('/api/customer/orders/:orderNumber/track', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const orderNumber = String(req.params.orderNumber || '').trim().toUpperCase();
+      if (!orderNumber) {
+        res.status(400).json({ error: 'Order number is required.' });
+        return;
+      }
+      const found = await findOrderWithItemsByNumber(orderNumber);
+      if (!found || found.order.user_id !== data.user.id) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        tracking: buildOrderTrackingPayload(found.order, found.items, found.supportEmail, true),
+      });
+    } catch (err) {
+      console.error('Customer order track error:', err);
+      res.status(500).json({ error: 'Unable to load tracking details right now.' });
     }
   });
 
@@ -1125,10 +1391,11 @@ async function startServer() {
 
     // 2. Supabase Auth sign-in when configured
     if (isSupabaseConfigured()) {
-      const sb = getSupabaseAdmin()!;
-      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      const sbAuth = createSupabaseAuthClient()!;
+      const sbAdmin = getSupabaseAdmin()!;
+      const { data, error } = await sbAuth.auth.signInWithPassword({ email, password });
       if (!error && data.session && data.user?.email) {
-        const { data: adminRow, error: adminErr } = await sb
+        const { data: adminRow, error: adminErr } = await sbAdmin
           .from('admins')
           .select('id, email, full_name, is_active')
           .eq('email', data.user.email.toLowerCase())

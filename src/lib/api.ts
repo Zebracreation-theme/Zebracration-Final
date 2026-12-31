@@ -2,17 +2,21 @@ import type {
   AdminOverview,
   CategoryRecord,
   CheckoutQuote,
+  CustomerOrderSummary,
+  CustomerUser,
   DiscountRule,
   OrderRecord,
   OrderStatus,
+  OrderTrackingDetails,
   PaymentMethod,
   Product,
   ProductStatus,
   StoreSettings,
 } from '../types/store';
 
-// Admin session token held strictly in JS memory (never written to localStorage/sessionStorage)
+// Admin and customer session tokens held strictly in JS memory (never written to localStorage/sessionStorage)
 let adminToken: string | null = null;
+let customerToken: string | null = null;
 
 export function setAdminToken(token: string | null) {
   adminToken = token;
@@ -22,17 +26,27 @@ export function getAdminToken(): string | null {
   return adminToken;
 }
 
+export function setCustomerToken(token: string | null) {
+  customerToken = token;
+}
+
+export function getCustomerToken(): string | null {
+  return customerToken;
+}
+
 async function apiFetch<T>(
   url: string,
   options: RequestInit = {},
-  requireAdmin = false,
+  authRole: 'none' | 'admin' | 'customer' = 'none',
 ): Promise<T> {
   const headers = new Headers(options.headers);
   if (typeof options.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (requireAdmin && adminToken) {
+  if (authRole === 'admin' && adminToken) {
     headers.set('Authorization', `Bearer ${adminToken}`);
+  } else if (authRole === 'customer' && customerToken) {
+    headers.set('Authorization', `Bearer ${customerToken}`);
   }
   const res = await fetch(url, { ...options, headers });
   const text = await res.text();
@@ -108,10 +122,14 @@ export const storefrontApi = {
       sessionId?: string;
       redirectUrl?: string | null;
       mode?: 'sandbox' | 'live';
-    }>('/api/checkout/create-order', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    }>(
+      '/api/checkout/create-order',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      'customer',
+    ),
   capturePayPalOrder: (orderId: string, paypalOrderId: string) =>
     apiFetch<{ ok: boolean; orderNumber?: string; transactionId?: string }>(
       '/api/payments/paypal/capture',
@@ -121,18 +139,35 @@ export const storefrontApi = {
       },
     ),
   lookupOrder: (orderNumber: string, email: string) =>
-    apiFetch<{
-      orderNumber: string;
-      paymentStatus: string;
-      orderStatus: string;
-      totalAmount: number;
-      currency: string;
-      paymentMethod: string;
-      createdAt: string;
-    }>('/api/orders/lookup', {
+    apiFetch<{ tracking: OrderTrackingDetails }>('/api/orders/lookup', {
       method: 'POST',
       body: JSON.stringify({ orderNumber, email }),
     }),
+};
+
+export const customerApi = {
+  signup: (payload: { fullName: string; email: string; password: string }) =>
+    apiFetch<{
+      user: CustomerUser | null;
+      token: string | null;
+      confirmationRequired: boolean;
+    }>('/api/auth/customer/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (email: string, password: string) =>
+    apiFetch<{ token: string; user: CustomerUser }>('/api/auth/customer/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  getOrders: () =>
+    apiFetch<{ orders: CustomerOrderSummary[] }>('/api/customer/orders', {}, 'customer'),
+  trackOrder: (orderNumber: string) =>
+    apiFetch<{ tracking: OrderTrackingDetails }>(
+      `/api/customer/orders/${encodeURIComponent(orderNumber)}/track`,
+      {},
+      'customer',
+    ),
 };
 
 export const adminApi = {
@@ -153,71 +188,71 @@ export const adminApi = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
-  me: () => apiFetch<{ admin: { email: string; name: string } }>('/api/auth/me', {}, true),
-  getOverview: () => apiFetch<AdminOverview>('/api/admin/overview', {}, true),
-  getProducts: () => apiFetch<{ products: Product[] }>('/api/admin/products', {}, true),
+  me: () => apiFetch<{ admin: { email: string; name: string } }>('/api/auth/me', {}, 'admin'),
+  getOverview: () => apiFetch<AdminOverview>('/api/admin/overview', {}, 'admin'),
+  getProducts: () => apiFetch<{ products: Product[] }>('/api/admin/products', {}, 'admin'),
   saveProduct: (payload: Record<string, unknown>) =>
     apiFetch<{ id: string; slug: string; status: ProductStatus }>(
       '/api/admin/products',
       { method: 'POST', body: JSON.stringify(payload) },
-      true,
+      'admin',
     ),
   setProductStatus: (id: string, status: ProductStatus) =>
     apiFetch<{ ok: boolean; status: ProductStatus }>(
       `/api/admin/products/${encodeURIComponent(id)}/status`,
       { method: 'PATCH', body: JSON.stringify({ status }) },
-      true,
+      'admin',
     ),
   deleteProduct: (id: string) =>
     apiFetch<{ ok: boolean }>(
       `/api/admin/products/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
-      true,
+      'admin',
     ),
-  getCategories: () => apiFetch<{ categories: CategoryRecord[] }>('/api/admin/categories', {}, true),
+  getCategories: () => apiFetch<{ categories: CategoryRecord[] }>('/api/admin/categories', {}, 'admin'),
   saveCategory: (payload: Record<string, unknown>) =>
     apiFetch<{ category: CategoryRecord }>(
       '/api/admin/categories',
       { method: 'POST', body: JSON.stringify(payload) },
-      true,
+      'admin',
     ),
   deleteCategory: (id: string) =>
     apiFetch<{ ok: boolean }>(
       `/api/admin/categories/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
-      true,
+      'admin',
     ),
   updateInventory: (variantId: string, quantity: number, lowStockThreshold?: number) =>
     apiFetch<{ ok: boolean; quantity: number }>(
       `/api/admin/inventory/${encodeURIComponent(variantId)}`,
       { method: 'PATCH', body: JSON.stringify({ quantity, lowStockThreshold }) },
-      true,
+      'admin',
     ),
-  getDiscounts: () => apiFetch<{ discounts: DiscountRule[] }>('/api/admin/discounts', {}, true),
+  getDiscounts: () => apiFetch<{ discounts: DiscountRule[] }>('/api/admin/discounts', {}, 'admin'),
   saveDiscount: (payload: Record<string, unknown>) =>
     apiFetch<{ discount: DiscountRule }>(
       '/api/admin/discounts',
       { method: 'POST', body: JSON.stringify(payload) },
-      true,
+      'admin',
     ),
   deleteDiscount: (id: string) =>
     apiFetch<{ ok: boolean }>(
       `/api/admin/discounts/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
-      true,
+      'admin',
     ),
-  getOrders: () => apiFetch<{ orders: OrderRecord[] }>('/api/admin/orders', {}, true),
+  getOrders: () => apiFetch<{ orders: OrderRecord[] }>('/api/admin/orders', {}, 'admin'),
   updateOrder: (id: string, patch: { orderStatus?: OrderStatus; trackingNumber?: string | null; notes?: string }) =>
     apiFetch<{ ok: boolean; orderStatus: OrderStatus }>(
       `/api/admin/orders/${encodeURIComponent(id)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
-      true,
+      'admin',
     ),
-  getSettings: () => apiFetch<{ settings: StoreSettings }>('/api/admin/settings', {}, true),
+  getSettings: () => apiFetch<{ settings: StoreSettings }>('/api/admin/settings', {}, 'admin'),
   saveSettings: (payload: Omit<StoreSettings, 'id' | 'currency' | 'countryOnly' | 'stateTaxRates'>) =>
     apiFetch<{ ok: boolean }>(
       '/api/admin/settings',
       { method: 'PUT', body: JSON.stringify(payload) },
-      true,
+      'admin',
     ),
 };
