@@ -233,21 +233,19 @@ export function App() {
 
     const query = new URLSearchParams(window.location.search);
     const paypalOrderId = query.get('token');
-    let pending: {
-      orderId?: unknown;
-      orderNumber?: unknown;
-      email?: unknown;
-      paymentMethod?: unknown;
-      paypalOrderId?: unknown;
-      sessionId?: unknown;
-    } | null = null;
-    try {
-      const saved = sessionStorage.getItem('zc-pending-checkout') ||
-        (paypalOrderId ? sessionStorage.getItem('zc-pending-paypal-order') : null);
-      pending = saved ? JSON.parse(saved) as typeof pending : null;
-    } catch {
-      pending = null;
-    }
+    const pending: Record<string, unknown> | null = (() => {
+      try {
+        const saved = sessionStorage.getItem('zc-pending-checkout') ||
+          (paypalOrderId ? sessionStorage.getItem('zc-pending-paypal-order') : null);
+        if (!saved) return null;
+        const parsed: unknown = JSON.parse(saved);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? parsed as Record<string, unknown>
+          : null;
+      } catch {
+        return null;
+      }
+    })();
 
     if (
       !pending ||
