@@ -172,6 +172,24 @@ export interface Product {
   crawlReadiness?: ProductCrawlReadiness;
 }
 
+export interface IndexingPingVerification {
+  triggeredAt: string;
+  sitemapVerified: boolean;
+  sitemapUrlCount: number;
+  matchedUrls: string[];
+  ssrVerified: boolean;
+  ssrStatusCode: number;
+  robotsAllowsUrl: boolean;
+  indexNow: {
+    configured: boolean;
+    status: 'submitted' | 'ready' | 'not_configured' | 'skipped_localhost' | 'blocked_draft' | 'failed';
+    endpoint: string;
+    httpStatus?: number;
+    submittedUrls: string[];
+    message: string;
+  };
+}
+
 export interface ProductCrawlReadiness {
   productId: string;
   slug: string;
@@ -195,6 +213,43 @@ export interface ProductCrawlReadiness {
     hasPriceAndVariant: boolean;
     inSitemap: boolean;
     internalLinksReady: boolean;
+  };
+  blockingReasons: string[];
+  warnings: string[];
+  checkedAt: string;
+  indexingVerification?: IndexingPingVerification;
+}
+
+export interface ProductSeoPreflightReport {
+  slug: string;
+  suggestedSlug: string;
+  canonicalUrl: string;
+  effectiveSeoTitle: string;
+  effectiveMetaDescription: string;
+  seoTitleLength: number;
+  metaDescriptionLength: number;
+  titleLengthStatus: 'optimal' | 'short' | 'long' | 'missing';
+  metaLengthStatus: 'optimal' | 'short' | 'long' | 'missing';
+  robots: 'index, follow' | 'noindex, follow';
+  indexReady: boolean;
+  crawlReady: boolean;
+  inSitemap: boolean;
+  inCollectionFeeds: boolean;
+  jsonLdReady: boolean;
+  jsonLdType: 'Product' | 'ProductGroup';
+  conflictingSlugProductTitle: string | null;
+  conflictingSkuProductTitle: string | null;
+  checks: {
+    published: boolean;
+    slugValid: boolean;
+    slugUnique: boolean;
+    skuUnique: boolean;
+    categoryPublished: boolean;
+    titleLengthOptimal: boolean;
+    metaLengthOptimal: boolean;
+    hasImage: boolean;
+    hasImageAlt: boolean;
+    hasPriceAndVariant: boolean;
   };
   blockingReasons: string[];
   warnings: string[];

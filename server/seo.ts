@@ -1,4 +1,4 @@
-import { escapeHtml, escapeXml, isSafeUrl, sanitizeOriginParts } from './security.ts';
+import { escapeHtml, escapeXml, isSafeUrl, sanitizeOriginParts, sanitizeSlug } from './security.ts';
 import { hydrateCategory, hydrateProduct } from './pricing.ts';
 import {
   computeRealProductSales,
@@ -9,7 +9,21 @@ import {
   isExplicitDemoProduct,
 } from './taxonomy.ts';
 import type { DbCategory, DbProduct, LocalStoreState } from './types.ts';
-import type { ProductCrawlReadiness } from '../src/types/store.ts';
+import type {
+  IndexingPingVerification,
+  ProductCrawlReadiness,
+  ProductSeoPreflightReport,
+} from '../src/types/store.ts';
+
+const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
+const FALLBACK_SEO_TEMPLATE =
+  '<!doctype html><html><head><!--SSR_SEO_HEAD--><title>Zebra Creation</title><!--/SSR_SEO_HEAD--></head><body><!--SSR_SEO_NOSCRIPT--></body></html>';
+
+export function getValidatedIndexNowKey(): string | null {
+  const raw = process.env.INDEXNOW_KEY?.trim() || '';
+  if (!raw) return null;
+  return /^[a-zA-Z0-9-]{8,128}$/.test(raw) ? raw : null;
+}
 
 const HOME_SEO_TITLE = 'Women’s Fashion, Dresses, Skirts & Educator Styles | Zebra Creation';
 const HOME_SEO_DESCRIPTION =
@@ -368,6 +382,394 @@ export function evaluateProductCrawlReadiness(
       hasPriceAndVariant,
       inSitemap,
       internalLinksReady,
+    },
+    blockingReasons,
+    warnings,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export interface IndexingTriggerOptions {
+  reqHost?: string;
+  proto?: string;
+  templateHtml?: string;
+  sendExternalPing?: boolean;
+}
+
+export async function verifyAndTriggerProductIndexing(
+  product: DbProduct,
+  state: LocalStoreState,
+  options: IndexingTriggerOptions = {},
+): Promise<ProductCrawlReadiness> {
+  const { reqHost, proto, templateHtml, sendExternalPing = false } = options;
+  const baseReport = evaluateProductCrawlReadiness(product, state, reqHost, proto);
+  const baseUrl = resolveBaseUrl(reqHost, proto);
+
+  // 1. Automated sitemap regeneration & strict <loc> verification
+  const sitemapXml = buildSitemapXml(state, reqHost, proto);
+  const locs: string[] = [];
+  const locRegex = /<loc>([^<]+)<\/loc>/g;
+  let match: RegExpExecArray | null;
+  while ((match = locRegex.exec(sitemapXml)) !== null) {
+    locs.push(match[1]);
+  }
+  const locSet = new Set(locs);
+  const productUrl = baseReport.canonicalUrl;
+  const sitemapVerified = baseReport.inSitemap && locSet.has(productUrl);
+
+  const candidateCollectionUrls: string[] = [`${baseUrl}/collections/all`];
+  const assignedCat = state.categories.find(
+    (c) => c.id === product.category_id && c.status === 'published',
+  );
+  if (assignedCat?.slug) {
+    candidateCollectionUrls.push(`${baseUrl}/collections/${encodeURIComponent(assignedCat.slug)}`);
+  }
+  if (product.department) {
+    candidateCollectionUrls.push(
+      `${baseUrl}/collections/${encodeURIComponent(product.department.toLowerCase())}`,
+    );
+  }
+  const matchedUrls = Array.from(
+    new Set([
+      ...(sitemapVerified ? [productUrl] : []),
+      ...candidateCollectionUrls.filter((u) => locSet.has(u)),
+    ]),
+  );
+
+  // 2. Robots.txt crawler allowance check
+  const robotsTxt = buildRobotsTxt(reqHost, proto);
+  const robotsAllowsUrl =
+    baseReport.crawlReady &&
+    robotsTxt.includes('Allow: /products/') &&
+    robotsTxt.includes(`Sitemap: ${baseUrl}/sitemap.xml`);
+
+  // 3. Live SSR crawler verification (meta canonical, robots, and Schema.org JSON-LD)
+  const template = templateHtml || FALLBACK_SEO_TEMPLATE;
+  let ssrStatusCode = 404;
+  let ssrVerified = false;
+  if (baseReport.slug) {
+    const ssr = renderSeoHtml(
+      template,
+      `/products/${encodeURIComponent(baseReport.slug)}`,
+      state,
+      reqHost,
+      proto,
+    );
+    ssrStatusCode = ssr.statusCode;
+    const hasCanonical = ssr.html.includes(`href="${escapeHtml(productUrl)}"`);
+    const hasIndexRobots = ssr.html.includes('<meta name="robots" content="index, follow" />');
+    const hasProductJsonLd =
+      ssr.html.includes('"@type":"Product"') || ssr.html.includes('"@type":"ProductGroup"');
+    ssrVerified = ssr.statusCode === 200 && hasCanonical && hasIndexRobots && hasProductJsonLd;
+  }
+
+  // 4. Direct IndexNow search-engine ping (strictly allowlisted endpoint & validated host/URLs)
+  const indexNowKey = getValidatedIndexNowKey();
+  let parsedHostname = 'localhost';
+  try {
+    parsedHostname = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    parsedHostname = 'localhost';
+  }
+  const isLocalHost =
+    parsedHostname === 'localhost' ||
+    parsedHostname === '127.0.0.1' ||
+    parsedHostname === '0.0.0.0' ||
+    parsedHostname.endsWith('.local');
+
+  const submittedUrls = matchedUrls.slice(0, 10);
+  let indexNow: IndexingPingVerification['indexNow'];
+
+  if (!baseReport.crawlReady) {
+    indexNow = {
+      configured: Boolean(indexNowKey),
+      status: 'blocked_draft',
+      endpoint: INDEXNOW_ENDPOINT,
+      submittedUrls: [],
+      message:
+        baseReport.blockingReasons[0] ||
+        'Listing is not live and crawl-ready yet; external crawler ping was skipped.',
+    };
+  } else if (!indexNowKey) {
+    indexNow = {
+      configured: false,
+      status: 'not_configured',
+      endpoint: INDEXNOW_ENDPOINT,
+      submittedUrls: [],
+      message:
+        'Sitemap XML & SSR crawler output verified. Add INDEXNOW_KEY in server environment settings to push instant pings to Bing/IndexNow.',
+    };
+  } else if (isLocalHost) {
+    indexNow = {
+      configured: true,
+      status: 'skipped_localhost',
+      endpoint: INDEXNOW_ENDPOINT,
+      submittedUrls: [],
+      message:
+        'Sitemap XML & SSR crawler output verified. IndexNow external push skips localhost and triggers automatically on your public domain.',
+    };
+  } else if (!sendExternalPing) {
+    indexNow = {
+      configured: true,
+      status: 'ready',
+      endpoint: INDEXNOW_ENDPOINT,
+      submittedUrls,
+      message:
+        'Ready for instant IndexNow push. Click "Re-Verify Sitemap & Ping Crawlers" to submit right now.',
+    };
+  } else {
+    try {
+      const response = await fetch(INDEXNOW_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          host: parsedHostname,
+          key: indexNowKey,
+          keyLocation: `${baseUrl}/${indexNowKey}.txt`,
+          urlList: submittedUrls,
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (response.ok || response.status === 202) {
+        indexNow = {
+          configured: true,
+          status: 'submitted',
+          endpoint: INDEXNOW_ENDPOINT,
+          httpStatus: response.status,
+          submittedUrls,
+          message: `Submitted ${submittedUrls.length} URL(s) to IndexNow (HTTP ${response.status}).`,
+        };
+      } else {
+        indexNow = {
+          configured: true,
+          status: 'failed',
+          endpoint: INDEXNOW_ENDPOINT,
+          httpStatus: response.status,
+          submittedUrls,
+          message: `IndexNow returned HTTP ${response.status}; sitemap.xml and SSR HTML remain live for crawlers.`,
+        };
+      }
+    } catch {
+      indexNow = {
+        configured: true,
+        status: 'failed',
+        endpoint: INDEXNOW_ENDPOINT,
+        submittedUrls,
+        message: 'IndexNow network ping timed out or failed; sitemap.xml and SSR HTML remain live.',
+      };
+    }
+  }
+
+  return {
+    ...baseReport,
+    indexingVerification: {
+      triggeredAt: new Date().toISOString(),
+      sitemapVerified,
+      sitemapUrlCount: locs.length,
+      matchedUrls,
+      ssrVerified,
+      ssrStatusCode,
+      robotsAllowsUrl,
+      indexNow,
+    },
+  };
+}
+
+export interface ProductPreflightInput {
+  id?: string;
+  title?: string;
+  slug?: string;
+  sku?: string;
+  categoryId?: string;
+  status?: 'draft' | 'published';
+  regularPrice?: number;
+  shortDescription?: string;
+  description?: string;
+  seoTitle?: string;
+  metaDescription?: string;
+  imageAlt?: string;
+  imageUrls?: string[];
+  activeVariantCount?: number;
+  isDemo?: boolean;
+}
+
+export function preflightProductSeo(
+  input: ProductPreflightInput,
+  state: LocalStoreState,
+  reqHost?: string,
+  proto?: string,
+): ProductSeoPreflightReport {
+  const baseUrl = resolveBaseUrl(reqHost, proto);
+  const editId = (input.id || '').trim();
+  const titleTrim = (input.title || '').trim();
+  const skuTrim = (input.sku || '').trim();
+  const rawSlug = (input.slug || '').trim();
+
+  const computedSlug = sanitizeSlug(rawSlug || titleTrim) || sanitizeSlug(skuTrim) || '';
+  const slugValid = Boolean(computedSlug && /^[a-z0-9-]+$/i.test(computedSlug));
+
+  const conflictingSlugProd = slugValid
+    ? state.products.find((p) => p.slug === computedSlug && p.id !== editId)
+    : undefined;
+  const slugUnique = slugValid && !conflictingSlugProd;
+
+  let suggestedSlug = computedSlug || sanitizeSlug(titleTrim) || sanitizeSlug(skuTrim) || 'new-product';
+  if (conflictingSlugProd) {
+    const taken = new Set(state.products.filter((p) => p.id !== editId).map((p) => p.slug));
+    let counter = 2;
+    while (taken.has(`${computedSlug}-${counter}`) && counter < 999) {
+      counter += 1;
+    }
+    suggestedSlug = `${computedSlug}-${counter}`;
+  }
+
+  const conflictingSkuProd = skuTrim
+    ? state.products.find((p) => p.sku.toLowerCase() === skuTrim.toLowerCase() && p.id !== editId)
+    : undefined;
+  const skuUnique = Boolean(skuTrim) && !conflictingSkuProd;
+
+  const assignedCat = input.categoryId
+    ? state.categories.find((c) => c.id === input.categoryId)
+    : undefined;
+  const categoryPublished = Boolean(assignedCat && assignedCat.status === 'published');
+
+  const effectiveSeoTitle = (
+    input.seoTitle?.trim() ||
+    (titleTrim ? `${titleTrim} | Zebra Creation USA` : '')
+  ).trim();
+  const seoTitleLength = effectiveSeoTitle.length;
+  const titleLengthStatus: ProductSeoPreflightReport['titleLengthStatus'] =
+    seoTitleLength === 0
+      ? 'missing'
+      : seoTitleLength < 30
+        ? 'short'
+        : seoTitleLength > 60
+          ? 'long'
+          : 'optimal';
+  const titleLengthOptimal = titleLengthStatus === 'optimal';
+
+  const effectiveMetaDescription = (
+    input.metaDescription?.trim() ||
+    input.shortDescription?.trim() ||
+    input.description?.trim() ||
+    ''
+  ).trim();
+  const metaDescriptionLength = effectiveMetaDescription.length;
+  const metaLengthStatus: ProductSeoPreflightReport['metaLengthStatus'] =
+    metaDescriptionLength === 0
+      ? 'missing'
+      : metaDescriptionLength < 120
+        ? 'short'
+        : metaDescriptionLength > 160
+          ? 'long'
+          : 'optimal';
+  const metaLengthOptimal = metaLengthStatus === 'optimal';
+
+  const safeImages = (input.imageUrls ?? [])
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0 && isSafeUrl(u));
+  const hasImage = safeImages.length > 0;
+  const hasImageAlt = Boolean((input.imageAlt || '').trim());
+  const activeCount = Math.max(0, Number(input.activeVariantCount ?? 0));
+  const hasPriceAndVariant = Number(input.regularPrice ?? 0) > 0 && activeCount > 0;
+
+  const published = input.status === 'published';
+  const notDemo = !Boolean(input.isDemo);
+  const indexReady =
+    published && notDemo && categoryPublished && slugValid && slugUnique && hasPriceAndVariant;
+  const inSitemap = published && notDemo && categoryPublished && slugValid && slugUnique;
+  const inCollectionFeeds = published && notDemo && categoryPublished;
+  const crawlReady = indexReady && inSitemap;
+  const robots: 'index, follow' | 'noindex, follow' = indexReady
+    ? 'index, follow'
+    : 'noindex, follow';
+  const jsonLdReady = indexReady;
+  const jsonLdType: 'Product' | 'ProductGroup' = activeCount > 1 ? 'ProductGroup' : 'Product';
+
+  const blockingReasons: string[] = [];
+  if (!published) {
+    blockingReasons.push('Status is Draft — switch to Published so search engines can index this listing.');
+  }
+  if (!slugValid) {
+    blockingReasons.push('Enter a valid product title or URL slug (letters, numbers, and hyphens).');
+  } else if (conflictingSlugProd) {
+    blockingReasons.push(
+      `URL slug "/products/${computedSlug}" is already assigned to "${conflictingSlugProd.title}". Use "${suggestedSlug}" instead.`,
+    );
+  }
+  if (!skuTrim) {
+    blockingReasons.push('Base SKU is required.');
+  } else if (conflictingSkuProd) {
+    blockingReasons.push(
+      `Base SKU "${skuTrim.toUpperCase()}" is already used by "${conflictingSkuProd.title}".`,
+    );
+  }
+  if (!input.categoryId) {
+    blockingReasons.push('Select a published category before publishing.');
+  } else if (!assignedCat) {
+    blockingReasons.push('Selected category no longer exists.');
+  } else if (assignedCat.status !== 'published') {
+    blockingReasons.push(
+      `Selected category "${assignedCat.name}" is Draft — publish that category or pick a published category.`,
+    );
+  }
+  if (!hasPriceAndVariant) {
+    blockingReasons.push('Add at least one active size/color variant with a valid USD price.');
+  }
+
+  const warnings: string[] = [];
+  if (titleLengthStatus === 'missing') {
+    warnings.push('Enter a Product Title or SEO Title (recommended 30–60 characters).');
+  } else if (titleLengthStatus === 'short') {
+    warnings.push(`SEO title is ${seoTitleLength} chars — expand to 30–60 chars for richer search snippets.`);
+  } else if (titleLengthStatus === 'long') {
+    warnings.push(`SEO title is ${seoTitleLength} chars — trim to 60 chars or fewer to avoid Google truncation.`);
+  }
+  if (metaLengthStatus === 'missing') {
+    warnings.push('Add a Meta Description or Short Description (recommended 120–160 characters).');
+  } else if (metaLengthStatus === 'short') {
+    warnings.push(`Meta description is ${metaDescriptionLength} chars — expand toward 120–160 chars for stronger CTR.`);
+  } else if (metaLengthStatus === 'long') {
+    warnings.push(`Meta description is ${metaDescriptionLength} chars — trim to 160 chars or fewer to prevent snippet cutoff.`);
+  }
+  if (!hasImage) {
+    warnings.push('Add at least one valid product image URL (https:// or /media/) for rich cards and OpenGraph.');
+  }
+  if (!hasImageAlt) {
+    warnings.push('Add descriptive Primary Image ALT Text to improve image search accessibility.');
+  }
+
+  const safeSlug = computedSlug ? encodeURIComponent(computedSlug) : '';
+  return {
+    slug: computedSlug,
+    suggestedSlug,
+    canonicalUrl: `${baseUrl}/products/${safeSlug}`,
+    effectiveSeoTitle,
+    effectiveMetaDescription,
+    seoTitleLength,
+    metaDescriptionLength,
+    titleLengthStatus,
+    metaLengthStatus,
+    robots,
+    indexReady,
+    crawlReady,
+    inSitemap,
+    inCollectionFeeds,
+    jsonLdReady,
+    jsonLdType,
+    conflictingSlugProductTitle: conflictingSlugProd?.title ?? null,
+    conflictingSkuProductTitle: conflictingSkuProd?.title ?? null,
+    checks: {
+      published,
+      slugValid,
+      slugUnique,
+      skuUnique,
+      categoryPublished,
+      titleLengthOptimal,
+      metaLengthOptimal,
+      hasImage,
+      hasImageAlt,
+      hasPriceAndVariant,
     },
     blockingReasons,
     warnings,

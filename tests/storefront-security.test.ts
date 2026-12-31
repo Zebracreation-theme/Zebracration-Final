@@ -23,8 +23,11 @@ import {
   buildRobotsTxt,
   buildSitemapXml,
   evaluateProductCrawlReadiness,
+  getValidatedIndexNowKey,
   injectSeoIntoHtml,
+  preflightProductSeo,
   renderSeoHtml,
+  verifyAndTriggerProductIndexing,
 } from '../server/seo.ts';
 import type { DbPromoCode } from '../server/types.ts';
 
@@ -401,5 +404,240 @@ test('publishing a genuine listing immediately makes it index-ready, crawl-ready
       delete process.env.APP_URL;
     }
   }
+});
+
+test('getValidatedIndexNowKey enforces 8-128 char alphanumeric/hyphen format', () => {
+  const prevKey = process.env.INDEXNOW_KEY;
+  try {
+    delete process.env.INDEXNOW_KEY;
+    assert.equal(getValidatedIndexNowKey(), null);
+
+    process.env.INDEXNOW_KEY = 'short';
+    assert.equal(getValidatedIndexNowKey(), null);
+
+    process.env.INDEXNOW_KEY = 'bad/key?with=chars';
+    assert.equal(getValidatedIndexNowKey(), null);
+
+    process.env.INDEXNOW_KEY = 'zc-indexnow-key-2026-valid';
+    assert.equal(getValidatedIndexNowKey(), 'zc-indexnow-key-2026-valid');
+  } finally {
+    if (prevKey !== undefined) {
+      process.env.INDEXNOW_KEY = prevKey;
+    } else {
+      delete process.env.INDEXNOW_KEY;
+    }
+  }
+});
+
+test('verifyAndTriggerProductIndexing verifies sitemap, live SSR HTML, and SSRF-safe IndexNow payload', async () => {
+  const state = createInitialSeedState();
+  const product = {
+    ...state.products[0],
+    id: 'prod-ping-verify-1',
+    slug: 'botanical-teacher-skater-dress',
+    title: 'Botanical Teacher Skater Dress',
+    sku: 'ZC-BOT-501',
+    category_id: 'cat-skater-dresses',
+    collections: ['all', 'skater-dresses', 'dresses'],
+    department: 'dresses',
+    status: 'draft' as const,
+    is_demo: false,
+    data_source: 'admin' as const,
+    seo_title: 'Botanical Teacher Skater Dress | Zebra Creation',
+    meta_description:
+      'Classroom-ready botanical skater dress designed for teachers and educators in XS–2XL.',
+  };
+  const variant = {
+    ...state.product_variants[0],
+    id: 'var-ping-verify-1',
+    product_id: 'prod-ping-verify-1',
+    sku: 'ZC-BOT-501-BLK-M',
+  };
+  const inv = {
+    ...state.inventory[0],
+    id: 'inv-ping-verify-1',
+    variant_id: 'var-ping-verify-1',
+    quantity_available: 15,
+  };
+  const img = {
+    id: 'img-ping-verify-1',
+    product_id: 'prod-ping-verify-1',
+    url: '/media/hero_banner_1798357958610.webp',
+    alt_text: 'Botanical Teacher Skater Dress',
+    is_primary: true,
+    sort_order: 0,
+  };
+  state.products.push(product);
+  state.product_variants.push(variant);
+  state.inventory.push(inv);
+  state.product_images.push(img);
+
+  const prevAppUrl = process.env.APP_URL;
+  const prevKey = process.env.INDEXNOW_KEY;
+  const prevFetch = globalThis.fetch;
+  delete process.env.APP_URL;
+
+  try {
+    process.env.INDEXNOW_KEY = 'zc-test-indexnow-key-12345';
+
+    // 1. Draft product blocks external ping and fails sitemap/SSR checks
+    const draftVerification = await verifyAndTriggerProductIndexing(product, state, {
+      reqHost: 'shop.zebracreation.us',
+      proto: 'https',
+      sendExternalPing: true,
+    });
+    assert.equal(draftVerification.crawlReady, false);
+    assert.equal(draftVerification.indexingVerification?.sitemapVerified, false);
+    assert.equal(draftVerification.indexingVerification?.ssrVerified, false);
+    assert.equal(draftVerification.indexingVerification?.indexNow.status, 'blocked_draft');
+
+    // 2. Publish product on localhost -> sitemap & SSR verified, external ping cleanly skipped
+    product.status = 'published';
+    product.published_at = new Date().toISOString();
+
+    const localVerification = await verifyAndTriggerProductIndexing(product, state, {
+      reqHost: 'localhost:3000',
+      proto: 'http',
+      sendExternalPing: true,
+    });
+    assert.equal(localVerification.crawlReady, true);
+    assert.equal(localVerification.indexingVerification?.sitemapVerified, true);
+    assert.equal(localVerification.indexingVerification?.ssrVerified, true);
+    assert.equal(localVerification.indexingVerification?.robotsAllowsUrl, true);
+    assert.equal(localVerification.indexingVerification?.indexNow.status, 'skipped_localhost');
+
+    // 3. Publish on public domain -> dispatches exact IndexNow POST payload to api.indexnow.org
+    let capturedUrl = '';
+    let capturedBody: Record<string, unknown> | null = null;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response('', { status: 202 });
+    }) as typeof globalThis.fetch;
+
+    const liveVerification = await verifyAndTriggerProductIndexing(product, state, {
+      reqHost: 'shop.zebracreation.us',
+      proto: 'https',
+      sendExternalPing: true,
+    });
+
+    assert.equal(capturedUrl, 'https://api.indexnow.org/indexnow');
+    assert.ok(capturedBody);
+    assert.equal(capturedBody.host, 'shop.zebracreation.us');
+    assert.equal(capturedBody.key, 'zc-test-indexnow-key-12345');
+    assert.equal(
+      capturedBody.keyLocation,
+      'https://shop.zebracreation.us/zc-test-indexnow-key-12345.txt',
+    );
+    assert.ok(Array.isArray(capturedBody.urlList));
+    assert.ok(
+      (capturedBody.urlList as string[]).includes(
+        'https://shop.zebracreation.us/products/botanical-teacher-skater-dress',
+      ),
+    );
+    assert.equal(liveVerification.indexingVerification?.indexNow.status, 'submitted');
+    assert.equal(liveVerification.indexingVerification?.indexNow.httpStatus, 202);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevAppUrl !== undefined) {
+      process.env.APP_URL = prevAppUrl;
+    } else {
+      delete process.env.APP_URL;
+    }
+    if (prevKey !== undefined) {
+      process.env.INDEXNOW_KEY = prevKey;
+    } else {
+      delete process.env.INDEXNOW_KEY;
+    }
+  }
+});
+
+test('preflightProductSeo detects duplicate slugs, evaluates title/meta lengths, and computes indexability flags', () => {
+  const state = createInitialSeedState();
+  const existing = state.products[0];
+
+  // 1. Conflicting slug against an existing catalog product + short title + draft category
+  const conflict = preflightProductSeo(
+    {
+      title: 'Short',
+      slug: existing.slug,
+      sku: 'ZC-PREFLIGHT-1',
+      categoryId: existing.category_id,
+      status: 'published',
+      regularPrice: 68,
+      seoTitle: 'Short Title',
+      metaDescription: 'Too short.',
+      imageUrls: ['/media/hero_banner_1798357958610.webp'],
+      activeVariantCount: 3,
+    },
+    state,
+    'shop.zebracreation.us',
+    'https',
+  );
+  assert.equal(conflict.checks.slugUnique, false);
+  assert.equal(conflict.conflictingSlugProductTitle, existing.title);
+  assert.equal(conflict.suggestedSlug, `${existing.slug}-2`);
+  assert.equal(conflict.titleLengthStatus, 'short');
+  assert.equal(conflict.metaLengthStatus, 'short');
+  assert.equal(conflict.indexReady, false);
+  assert.equal(conflict.robots, 'noindex, follow');
+  assert.equal(conflict.inSitemap, false);
+
+  // 2. Same slug allowed when editing that same existing product (id exclusion)
+  const selfEdit = preflightProductSeo(
+    {
+      id: existing.id,
+      title: 'Teacher Floral Skater Dress',
+      slug: existing.slug,
+      sku: existing.sku,
+      categoryId: existing.category_id,
+      status: 'published',
+      regularPrice: 68,
+      seoTitle: 'Teacher Floral Botanical Skater Dress | Zebra Creation',
+      metaDescription:
+        'Shop our classroom-friendly botanical skater dress with vibrant edge-to-edge printing in sizes XS to 2XL and fast US delivery.',
+      imageAlt: 'Teacher wearing botanical print skater dress',
+      imageUrls: ['/media/hero_banner_1798357958610.webp'],
+      activeVariantCount: 3,
+    },
+    state,
+    'shop.zebracreation.us',
+    'https',
+  );
+  assert.equal(selfEdit.checks.slugUnique, true);
+  assert.equal(selfEdit.checks.skuUnique, true);
+  assert.equal(selfEdit.titleLengthStatus, 'optimal');
+  assert.equal(selfEdit.metaLengthStatus, 'optimal');
+  assert.equal(selfEdit.indexReady, true);
+  assert.equal(selfEdit.crawlReady, true);
+  assert.equal(selfEdit.robots, 'index, follow');
+  assert.equal(selfEdit.inSitemap, true);
+  assert.equal(selfEdit.jsonLdType, 'ProductGroup');
+  assert.equal(selfEdit.blockingReasons.length, 0);
+
+  // 3. Draft status switches robots to noindex and blocks sitemap inclusion cleanly
+  const draftState = preflightProductSeo(
+    {
+      title: 'New Classroom Dress',
+      slug: 'brand-new-unique-classroom-dress',
+      sku: 'ZC-NEW-777',
+      categoryId: existing.category_id,
+      status: 'draft',
+      regularPrice: 68,
+      seoTitle: 'Classroom Botanical Dress for Teachers | Zebra Creation',
+      metaDescription:
+        'Shop our classroom-friendly botanical dress with vibrant edge-to-edge printing in sizes XS to 2XL and fast US delivery today.',
+      imageUrls: ['/media/hero_banner_1798357958610.webp'],
+      activeVariantCount: 1,
+    },
+    state,
+    'shop.zebracreation.us',
+    'https',
+  );
+  assert.equal(draftState.checks.slugUnique, true);
+  assert.equal(draftState.indexReady, false);
+  assert.equal(draftState.inSitemap, false);
+  assert.equal(draftState.robots, 'noindex, follow');
+  assert.equal(draftState.jsonLdType, 'Product');
 });
 

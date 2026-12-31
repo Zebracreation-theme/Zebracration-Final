@@ -20,6 +20,7 @@ import type {
   ProductCrawlReadiness,
   ProductReview,
   ProductReviewSummary,
+  ProductSeoPreflightReport,
   ProductStatus,
   PromoCode,
   RegionalSeasonCalendar,
@@ -279,10 +280,22 @@ export const adminApi = {
       { method: 'POST', body: JSON.stringify(payload) },
       'admin',
     ),
+  preflightProductSeo: (payload: Record<string, unknown>) =>
+    apiFetch<{ preflight: ProductSeoPreflightReport }>(
+      '/api/admin/products/seo-preflight',
+      { method: 'POST', body: JSON.stringify(payload) },
+      'admin',
+    ),
   checkProductSeo: (id: string) =>
     apiFetch<{ crawlReadiness: ProductCrawlReadiness }>(
       `/api/admin/products/${encodeURIComponent(id)}/seo-check`,
       {},
+      'admin',
+    ),
+  triggerIndexPing: (id: string) =>
+    apiFetch<{ crawlReadiness: ProductCrawlReadiness }>(
+      `/api/admin/products/${encodeURIComponent(id)}/index-ping`,
+      { method: 'POST' },
       'admin',
     ),
   setProductStatus: (id: string, status: ProductStatus) =>

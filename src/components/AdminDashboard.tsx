@@ -50,6 +50,7 @@ import type {
   OrderStatus,
   Product,
   ProductCrawlReadiness,
+  ProductSeoPreflightReport,
   ProductStatus,
   PromoCode,
   StoreSettings,
@@ -137,6 +138,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     productTitle: string;
     report: ProductCrawlReadiness;
   } | null>(null);
+  const [pingBusy, setPingBusy] = useState(false);
+  const [preflightReport, setPreflightReport] = useState<ProductSeoPreflightReport | null>(null);
+  const [preflightBusy, setPreflightBusy] = useState(false);
   const [pTitle, setPTitle] = useState('');
   const [pSlug, setPSlug] = useState('');
   const [pSku, setPSku] = useState('');
@@ -310,6 +314,80 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminUser]);
 
+  const buildPreflightPayload = () => ({
+    id: editingProductId ?? undefined,
+    title: pTitle.trim(),
+    slug: pSlug.trim(),
+    sku: pSku.trim(),
+    categoryId: pCategoryId,
+    status: pStatus,
+    regularPrice: Number(pRegularPrice) || 0,
+    shortDescription: pShortDesc.trim(),
+    description: pDesc.trim(),
+    seoTitle: pSeoTitle.trim(),
+    metaDescription: pMetaDesc.trim(),
+    imageAlt: pImageAlt.trim(),
+    imageUrls: pGalleryText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    activeVariantCount: pVariants.filter((v) => v.isActive).length,
+  });
+
+  const runProductSeoPreflight = async () => {
+    setPreflightBusy(true);
+    try {
+      const res = await adminApi.preflightProductSeo(buildPreflightPayload());
+      setPreflightReport(res.preflight);
+    } catch {
+      // Keep prior report if transient network error occurs during typing
+    } finally {
+      setPreflightBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!adminUser || !showProductForm) return;
+    let cancelled = false;
+    setPreflightBusy(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await adminApi.preflightProductSeo(buildPreflightPayload());
+        if (!cancelled) {
+          setPreflightReport(res.preflight);
+        }
+      } catch {
+        // Ignore transient typing-debounce errors
+      } finally {
+        if (!cancelled) {
+          setPreflightBusy(false);
+        }
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    adminUser,
+    showProductForm,
+    editingProductId,
+    pTitle,
+    pSlug,
+    pSku,
+    pCategoryId,
+    pStatus,
+    pRegularPrice,
+    pShortDesc,
+    pDesc,
+    pSeoTitle,
+    pMetaDesc,
+    pImageAlt,
+    pGalleryText,
+    pVariants,
+  ]);
+
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
@@ -453,6 +531,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       { sku: `${newSku}-WAR-M`, size: 'M', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 10, lowStockThreshold: 5, isActive: true },
       { sku: `${newSku}-WAR-L`, size: 'L', color: 'Warm Ivory', regularPrice: 68, salePrice: null, stock: 10, lowStockThreshold: 5, isActive: true },
     ]);
+    setPreflightReport(null);
     setShowProductForm(true);
   };
 
@@ -502,6 +581,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         isActive: v.isActive,
       })),
     );
+    setPreflightReport(null);
     setShowProductForm(true);
   };
 
@@ -527,6 +607,24 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     }
     if (saleNum !== null && saleNum > regNum) {
       flash('error', 'Sale price cannot exceed regular price.');
+      return;
+    }
+    const candidateSlug = toSlugPreview(pSlug || pTitle) || toSlugPreview(pSku);
+    const localSlugConflict = candidateSlug
+      ? products.find((p) => p.handle === candidateSlug && p.id !== editingProductId)
+      : undefined;
+    if (localSlugConflict || (preflightReport && !preflightReport.checks.slugUnique)) {
+      flash(
+        'error',
+        `URL slug "/products/${candidateSlug}" conflicts with "${localSlugConflict?.title || preflightReport?.conflictingSlugProductTitle || 'another product'}". Apply the suggested unique slug in the SEO preflight panel before saving.`,
+      );
+      return;
+    }
+    const localSkuConflict = products.find(
+      (p) => p.sku.toLowerCase() === pSku.trim().toLowerCase() && p.id !== editingProductId,
+    );
+    if (localSkuConflict) {
+      flash('error', `Base SKU "${pSku.trim().toUpperCase()}" is already used by "${localSkuConflict.title}".`);
       return;
     }
     const seenSkus = new Set<string>();
@@ -603,10 +701,18 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
 
       if (saved.crawlReadiness) {
         setInspectedSeo({ productTitle: pTitle.trim(), report: saved.crawlReadiness });
+        const iv = saved.crawlReadiness.indexingVerification;
         if (saved.status === 'published' && saved.crawlReadiness.crawlReady) {
+          const sitemapDetail = iv?.sitemapVerified
+            ? `Verified in /sitemap.xml (${iv.sitemapUrlCount} URLs) & SSR ${iv.ssrStatusCode}`
+            : 'In /sitemap.xml & SSR HTML';
+          const pingDetail =
+            iv?.indexNow.status === 'submitted'
+              ? ` · IndexNow ping submitted (HTTP ${iv.indexNow.httpStatus ?? 200})`
+              : '';
           flash(
             'ok',
-            `Published & immediately index/crawl ready at /products/${saved.slug} (in /sitemap.xml & SSR HTML).`,
+            `Published & immediately index/crawl ready at /products/${saved.slug} (${sitemapDetail}${pingDetail}).`,
           );
         } else if (saved.status === 'published' && saved.crawlReadiness.blockingReasons.length > 0) {
           flash('error', `Saved, but indexing is blocked: ${saved.crawlReadiness.blockingReasons[0]}`);
@@ -660,6 +766,36 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setInspectedSeo({ productTitle: p.title, report: res.crawlReadiness });
     } catch (err) {
       flash('error', err instanceof Error ? err.message : 'Unable to check SEO readiness.');
+    }
+  };
+
+  const handleTriggerIndexPing = async (productId: string, productTitle: string) => {
+    setPingBusy(true);
+    try {
+      const res = await adminApi.triggerIndexPing(productId);
+      setInspectedSeo({ productTitle, report: res.crawlReadiness });
+      const iv = res.crawlReadiness.indexingVerification;
+      if (res.crawlReadiness.crawlReady && iv?.sitemapVerified && iv?.ssrVerified) {
+        if (iv.indexNow.status === 'submitted') {
+          flash(
+            'ok',
+            `Verified in /sitemap.xml (${iv.sitemapUrlCount} URLs), SSR ${iv.ssrStatusCode}, and IndexNow ping accepted (HTTP ${iv.indexNow.httpStatus ?? 200}).`,
+          );
+        } else {
+          flash(
+            'ok',
+            `Verified in /sitemap.xml (${iv.sitemapUrlCount} URLs) and live SSR ${iv.ssrStatusCode} HTML with JSON-LD.`,
+          );
+        }
+      } else if (res.crawlReadiness.blockingReasons.length > 0) {
+        flash('error', res.crawlReadiness.blockingReasons[0]);
+      } else {
+        flash('ok', 'Indexing verification refreshed.');
+      }
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Unable to run indexing verification.');
+    } finally {
+      setPingBusy(false);
     }
   };
 
@@ -1605,6 +1741,196 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                   </div>
                 </div>
 
+                {/* Automated SEO Metadata & Crawl-Readiness Preflight Check */}
+                <div
+                  style={{
+                    marginTop: 22,
+                    padding: 16,
+                    borderRadius: 12,
+                    background: 'var(--zc-lilac)',
+                    border: preflightReport?.crawlReady
+                      ? '1px solid #16a34a'
+                      : preflightReport && !preflightReport.checks.slugUnique
+                        ? '1px solid var(--zc-primary)'
+                        : '1px solid var(--zc-line)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {preflightReport?.crawlReady ? (
+                        <CheckCircle2 size={17} style={{ color: '#16a34a' }} />
+                      ) : (
+                        <AlertTriangle size={17} style={{ color: 'var(--zc-primary)' }} />
+                      )}
+                      <strong style={{ fontSize: '0.94rem' }}>
+                        Pre-Publish SEO Metadata &amp; Crawl-Readiness Check
+                      </strong>
+                      <span
+                        className={`zc-status-pill ${preflightReport?.crawlReady ? 'zc-status-pill--ok' : ''}`}
+                      >
+                        {preflightBusy && !preflightReport
+                          ? 'Checking...'
+                          : preflightReport?.crawlReady
+                            ? `Crawl Ready (${preflightReport.robots})`
+                            : pStatus === 'draft'
+                              ? 'Draft (noindex, follow)'
+                              : 'Needs Fixes Before Publish'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      {preflightReport && !preflightReport.checks.slugUnique && preflightReport.suggestedSlug && (
+                        <button
+                          type="button"
+                          className="zc-btn zc-btn--secondary zc-btn--sm"
+                          onClick={() => setPSlug(preflightReport.suggestedSlug)}
+                        >
+                          Use Unique Slug: /{preflightReport.suggestedSlug}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--outline zc-btn--sm"
+                        disabled={preflightBusy}
+                        onClick={() => void runProductSeoPreflight()}
+                      >
+                        <RefreshCw size={13} /> {preflightBusy ? 'Checking...' : 'Re-Check SEO'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {preflightReport && (
+                    <>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.checks.slugUnique
+                              ? 'zc-state-tag--ready'
+                              : 'zc-state-tag--hold'
+                          }`}
+                        >
+                          {preflightReport.checks.slugUnique
+                            ? `Slug Unique (/products/${preflightReport.slug})`
+                            : !preflightReport.checks.slugValid
+                              ? 'Slug Invalid/Empty'
+                              : `Duplicate Slug (${preflightReport.conflictingSlugProductTitle || 'Conflict'})`}
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.checks.skuUnique
+                              ? 'zc-state-tag--ready'
+                              : 'zc-state-tag--hold'
+                          }`}
+                        >
+                          {preflightReport.checks.skuUnique ? 'SKU Unique' : 'SKU Conflict/Missing'}
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.titleLengthStatus === 'optimal'
+                              ? 'zc-state-tag--ready'
+                              : preflightReport.titleLengthStatus === 'missing'
+                                ? 'zc-state-tag--hold'
+                                : 'zc-state-tag--in_design'
+                          }`}
+                        >
+                          Title: {preflightReport.seoTitleLength}/60 chars (
+                          {preflightReport.titleLengthStatus === 'optimal'
+                            ? 'Optimal'
+                            : preflightReport.titleLengthStatus === 'short'
+                              ? 'Short <30'
+                              : preflightReport.titleLengthStatus === 'long'
+                                ? 'Long >60'
+                                : 'Missing'}
+                          )
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.metaLengthStatus === 'optimal'
+                              ? 'zc-state-tag--ready'
+                              : preflightReport.metaLengthStatus === 'missing'
+                                ? 'zc-state-tag--hold'
+                                : 'zc-state-tag--in_design'
+                          }`}
+                        >
+                          Meta: {preflightReport.metaDescriptionLength}/160 chars (
+                          {preflightReport.metaLengthStatus === 'optimal'
+                            ? 'Optimal'
+                            : preflightReport.metaLengthStatus === 'short'
+                              ? 'Short <120'
+                              : preflightReport.metaLengthStatus === 'long'
+                                ? 'Long >160'
+                                : 'Missing'}
+                          )
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.indexReady ? 'zc-state-tag--ready' : 'zc-state-tag--hold'
+                          }`}
+                        >
+                          Robots: {preflightReport.robots}
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.inSitemap ? 'zc-state-tag--ready' : 'zc-state-tag--hold'
+                          }`}
+                        >
+                          {preflightReport.inSitemap ? 'Sitemap: Included' : 'Sitemap: Excluded'}
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.checks.categoryPublished
+                              ? 'zc-state-tag--ready'
+                              : 'zc-state-tag--hold'
+                          }`}
+                        >
+                          {preflightReport.checks.categoryPublished
+                            ? 'Category: Published'
+                            : 'Category: Draft/Missing'}
+                        </span>
+                        <span
+                          className={`zc-state-tag ${
+                            preflightReport.jsonLdReady ? 'zc-state-tag--ready' : 'zc-state-tag--planned'
+                          }`}
+                        >
+                          Schema: {preflightReport.jsonLdType} {preflightReport.jsonLdReady ? 'Ready' : 'Paused'}
+                        </span>
+                      </div>
+
+                      {preflightReport.effectiveSeoTitle && (
+                        <div
+                          style={{
+                            marginTop: 12,
+                            padding: 12,
+                            borderRadius: 8,
+                            background: 'var(--zc-bg, #ffffff)',
+                            border: '1px solid var(--zc-line)',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.74rem', color: 'var(--zc-muted)', marginBottom: 4 }}>
+                            Search Snippet Preview · <code>{preflightReport.canonicalUrl}</code>
+                          </div>
+                          <div style={{ fontSize: '0.96rem', fontWeight: 600, color: '#1a0dab' }}>
+                            {preflightReport.effectiveSeoTitle}
+                          </div>
+                          <div style={{ fontSize: '0.82rem', color: 'var(--zc-muted)', marginTop: 2 }}>
+                            {preflightReport.effectiveMetaDescription || 'Add a short description or meta description to preview your search snippet.'}
+                          </div>
+                        </div>
+                      )}
+
+                      {preflightReport.blockingReasons.length > 0 && (
+                        <div style={{ marginTop: 10, fontSize: '0.84rem', color: 'var(--zc-primary)' }}>
+                          <strong>Index blockers:</strong> {preflightReport.blockingReasons.join(' ')}
+                        </div>
+                      )}
+                      {preflightReport.warnings.length > 0 && (
+                        <div style={{ marginTop: 6, fontSize: '0.82rem', color: 'var(--zc-muted)' }}>
+                          <strong>Metadata recommendations:</strong> {preflightReport.warnings.join(' · ')}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
                 <div style={{ marginTop: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                   <button type="submit" className="zc-btn">
                     {editingProductId ? 'Save Changes' : pStatus === 'published' ? 'Create & Publish Live' : 'Save as Draft'}
@@ -1684,7 +2010,21 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                       </a>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--outline zc-btn--sm"
+                      disabled={pingBusy}
+                      onClick={() =>
+                        void handleTriggerIndexPing(
+                          inspectedSeo.report.productId,
+                          inspectedSeo.productTitle,
+                        )
+                      }
+                    >
+                      <RefreshCw size={13} />{' '}
+                      {pingBusy ? 'Verifying...' : 'Re-Verify Sitemap & Ping Crawlers'}
+                    </button>
                     {inspectedSeo.report.crawlReady && (
                       <a
                         href={`/products/${encodeURIComponent(inspectedSeo.report.slug)}`}
@@ -1721,6 +2061,65 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     {inspectedSeo.report.checks.hasImage ? 'Image Ready' : 'Missing Image'}
                   </span>
                 </div>
+
+                {inspectedSeo.report.indexingVerification && (() => {
+                  const iv = inspectedSeo.report.indexingVerification;
+                  const pingStatusLabel: Record<typeof iv.indexNow.status, string> = {
+                    submitted: `IndexNow Ping Submitted (HTTP ${iv.indexNow.httpStatus ?? 200})`,
+                    ready: 'IndexNow Key Ready',
+                    not_configured: 'IndexNow Key Not Configured',
+                    skipped_localhost: 'IndexNow Localhost Skipped',
+                    blocked_draft: 'IndexNow Ping Skipped (Not Live)',
+                    failed: `IndexNow Ping Failed${iv.indexNow.httpStatus ? ` (HTTP ${iv.indexNow.httpStatus})` : ''}`,
+                  };
+                  const pingTagClass =
+                    iv.indexNow.status === 'submitted' || iv.indexNow.status === 'ready'
+                      ? 'zc-state-tag--ready'
+                      : iv.indexNow.status === 'blocked_draft' || iv.indexNow.status === 'failed'
+                        ? 'zc-state-tag--hold'
+                        : 'zc-state-tag--in_design';
+
+                  return (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTop: '1px solid var(--zc-border)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                        <span className={`zc-state-tag ${iv.sitemapVerified ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                          {iv.sitemapVerified
+                            ? `Sitemap Verified (${iv.sitemapUrlCount} URLs)`
+                            : 'Missing from Sitemap XML'}
+                        </span>
+                        <span className={`zc-state-tag ${iv.ssrVerified ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                          {iv.ssrVerified
+                            ? `Live SSR HTTP ${iv.ssrStatusCode} Verified`
+                            : `SSR HTTP ${iv.ssrStatusCode}`}
+                        </span>
+                        <span className={`zc-state-tag ${iv.robotsAllowsUrl ? 'zc-state-tag--ready' : 'zc-state-tag--hold'}`}>
+                          {iv.robotsAllowsUrl ? 'robots.txt Allows Crawl' : 'robots.txt Excluded'}
+                        </span>
+                        <span className={`zc-state-tag ${pingTagClass}`}>
+                          {pingStatusLabel[iv.indexNow.status]}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--zc-muted)' }}>
+                        {iv.indexNow.message}
+                        {iv.matchedUrls.length > 0 && (
+                          <span style={{ display: 'block', marginTop: 4 }}>
+                            Verified URLs ({iv.matchedUrls.length}):{' '}
+                            <code>{iv.matchedUrls.join(' · ')}</code>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {inspectedSeo.report.blockingReasons.length > 0 && (
                   <div style={{ marginTop: 10, fontSize: '0.86rem', color: 'var(--zc-primary)' }}>

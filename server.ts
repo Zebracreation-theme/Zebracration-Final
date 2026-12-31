@@ -84,7 +84,15 @@ import {
   verifySessionToken,
   type SessionPayload,
 } from './server/security.ts';
-import { buildRobotsTxt, buildSitemapXml, evaluateProductCrawlReadiness, renderSeoHtml } from './server/seo.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  evaluateProductCrawlReadiness,
+  getValidatedIndexNowKey,
+  preflightProductSeo,
+  renderSeoHtml,
+  verifyAndTriggerProductIndexing,
+} from './server/seo.ts';
 import {
   computeRealProductSales,
   getCurrentSeasonSlug,
@@ -348,6 +356,32 @@ async function startServer() {
       res.status(500).type('text/plain').send('Failed to generate sitemap');
     }
   });
+
+  app.get('/:keyFile', (req, res, next) => {
+    const keyFile = String(req.params.keyFile || '');
+    if (!/^[a-zA-Z0-9-]{8,128}\.txt$/.test(keyFile)) {
+      next();
+      return;
+    }
+    const configuredKey = getValidatedIndexNowKey();
+    if (configuredKey && safeCompareStrings(keyFile, `${configuredKey}.txt`)) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.type('text/plain').send(configuredKey);
+      return;
+    }
+    next();
+  });
+
+  async function loadSeoTemplateHtml(): Promise<string | undefined> {
+    const candidatePath = IS_PROD
+      ? path.resolve(process.cwd(), 'dist', 'index.html')
+      : path.resolve(process.cwd(), 'index.html');
+    try {
+      return await fs.readFile(candidatePath, 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
 
   // ---------------- Permanent 301 Redirects for Legacy Collection Slugs ----------------
   app.get('/collections/:slug', (req, res, next) => {
@@ -2406,11 +2440,63 @@ async function startServer() {
       const savedProd = freshState.products.find((p) => p.id === id) ?? dbProduct;
       const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
       const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-      const crawlReadiness = evaluateProductCrawlReadiness(savedProd, freshState, host, proto);
+      const templateHtml = await loadSeoTemplateHtml();
+      const crawlReadiness = await verifyAndTriggerProductIndexing(savedProd, freshState, {
+        reqHost: host,
+        proto,
+        templateHtml,
+        sendExternalPing: dbProduct.status === 'published',
+      });
       res.status(data.id ? 200 : 201).json({ id, slug, status: dbProduct.status, crawlReadiness });
     } catch (err) {
       console.error('Save product error:', err);
       res.status(500).json({ error: 'Unable to save product.' });
+    }
+  });
+
+  const preflightSeoSchema = z.object({
+    id: z.string().trim().max(120).optional(),
+    title: z.string().trim().max(220).optional().default(''),
+    slug: z.string().trim().max(220).optional().default(''),
+    sku: z.string().trim().max(120).optional().default(''),
+    categoryId: z.string().trim().max(120).optional().default(''),
+    status: z.enum(['draft', 'published']).optional().default('published'),
+    regularPrice: z.number().min(0).max(100000).optional().default(0),
+    shortDescription: z.string().trim().max(500).optional().default(''),
+    description: z.string().trim().max(8000).optional().default(''),
+    seoTitle: z.string().trim().max(220).optional().default(''),
+    metaDescription: z.string().trim().max(400).optional().default(''),
+    imageAlt: z.string().trim().max(260).optional().default(''),
+    imageUrls: z.array(z.string().trim().max(1000)).max(20).optional().default([]),
+    activeVariantCount: z.number().int().min(0).max(200).optional().default(0),
+    isDemo: z.boolean().optional().default(false),
+  });
+
+  app.post('/api/admin/products/seo-preflight', requireAdmin, async (req, res) => {
+    const parsed = preflightSeoSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid preflight payload.' });
+      return;
+    }
+    try {
+      const state = await readStore();
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+      const existing = parsed.data.id
+        ? state.products.find((p) => p.id === parsed.data.id)
+        : undefined;
+      const preflight = preflightProductSeo(
+        {
+          ...parsed.data,
+          isDemo: existing ? Boolean(existing.is_demo) : parsed.data.isDemo,
+        },
+        state,
+        host,
+        proto,
+      );
+      res.json({ preflight });
+    } catch {
+      res.status(500).json({ error: 'Unable to run SEO preflight check.' });
     }
   });
 
@@ -2423,7 +2509,33 @@ async function startServer() {
     }
     const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
     const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-    res.json({ crawlReadiness: evaluateProductCrawlReadiness(prod, state, host, proto) });
+    const templateHtml = await loadSeoTemplateHtml();
+    const crawlReadiness = await verifyAndTriggerProductIndexing(prod, state, {
+      reqHost: host,
+      proto,
+      templateHtml,
+      sendExternalPing: false,
+    });
+    res.json({ crawlReadiness });
+  });
+
+  app.post('/api/admin/products/:id/index-ping', requireAdmin, async (req, res) => {
+    const state = await readStore();
+    const prod = state.products.find((p) => p.id === String(req.params.id));
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    const templateHtml = await loadSeoTemplateHtml();
+    const crawlReadiness = await verifyAndTriggerProductIndexing(prod, state, {
+      reqHost: host,
+      proto,
+      templateHtml,
+      sendExternalPing: true,
+    });
+    res.json({ crawlReadiness });
   });
 
   app.patch('/api/admin/products/:id/status', requireAdmin, async (req, res) => {
@@ -2441,7 +2553,13 @@ async function startServer() {
     const freshState = await readStore();
     const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
     const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-    const crawlReadiness = evaluateProductCrawlReadiness(updated, freshState, host, proto);
+    const templateHtml = await loadSeoTemplateHtml();
+    const crawlReadiness = await verifyAndTriggerProductIndexing(updated, freshState, {
+      reqHost: host,
+      proto,
+      templateHtml,
+      sendExternalPing: parsed.data.status === 'published',
+    });
     res.json({ ok: true, status: updated.status, crawlReadiness });
   });
 
