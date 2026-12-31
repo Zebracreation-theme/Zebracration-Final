@@ -44,6 +44,7 @@ function buildVariantsForProduct(
         id: `inv-${id}`,
         variant_id: id,
         quantity_available: qty,
+        quantity_reserved: 0,
         low_stock_threshold: 5,
         updated_at: NOW,
       });
@@ -584,5 +585,6 @@ export function createInitialSeedState(): LocalStoreState {
     store_settings,
     newsletter_subscribers: [],
     contact_messages: [],
+    order_inventory_reservations: [],
   };
 }
