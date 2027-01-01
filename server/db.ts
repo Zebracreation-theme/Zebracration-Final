@@ -974,19 +974,40 @@ export async function deleteNewsletterSubscriberById(id: string): Promise<boolea
 export async function updateCustomerProfileName(
   userId: string,
   email: string,
-  fullName: string,
+  fullName?: string,
+  phone?: string,
+  preferredPaymentMethod?: 'paypal' | 'stripe' | 'payoneer',
 ): Promise<void> {
   const cleanEmail = email.toLowerCase().trim();
-  const cleanName = fullName.trim();
+  const cleanName = typeof fullName === 'string' ? fullName.trim() : undefined;
+  const cleanPhone = typeof phone === 'string' ? phone.trim() : undefined;
   const now = new Date().toISOString();
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    await sb.auth.admin.updateUserById(userId, { user_metadata: { full_name: cleanName } });
-    const { error } = await sb
-      .from('customers')
-      .update({ full_name: cleanName, updated_at: now })
-      .eq('email', cleanEmail);
-    assertNoDbError('customers (update name)', error);
+    const metadataPatch: Record<string, unknown> = {};
+    if (cleanName) metadataPatch.full_name = cleanName;
+    if (cleanPhone !== undefined) metadataPatch.phone = cleanPhone;
+    if (preferredPaymentMethod) metadataPatch.preferred_payment_method = preferredPaymentMethod;
+    if (Object.keys(metadataPatch).length > 0) {
+      const { data: existingAuth } = await sb.auth.admin.getUserById(userId);
+      const currentMeta =
+        existingAuth?.user?.user_metadata && typeof existingAuth.user.user_metadata === 'object'
+          ? existingAuth.user.user_metadata
+          : {};
+      await sb.auth.admin.updateUserById(userId, {
+        user_metadata: { ...currentMeta, ...metadataPatch },
+      });
+    }
+    const customerPatch: Record<string, unknown> = { updated_at: now };
+    if (cleanName) customerPatch.full_name = cleanName;
+    if (cleanPhone !== undefined) customerPatch.phone = cleanPhone;
+    if (cleanName || cleanPhone !== undefined) {
+      const { error } = await sb
+        .from('customers')
+        .update(customerPatch)
+        .eq('email', cleanEmail);
+      assertNoDbError('customers (update profile)', error);
+    }
     return;
   }
   await withStoreLock((state) => {
@@ -994,7 +1015,8 @@ export async function updateCustomerProfileName(
       (c) => c.user_id === userId || c.email.toLowerCase() === cleanEmail,
     );
     if (cust) {
-      cust.full_name = cleanName;
+      if (cleanName) cust.full_name = cleanName;
+      if (cleanPhone !== undefined) cust.phone = cleanPhone;
       cust.updated_at = now;
     }
   });

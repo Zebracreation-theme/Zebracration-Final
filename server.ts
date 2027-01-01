@@ -2191,11 +2191,20 @@ async function startServer() {
       return;
     }
     const schema = z.object({
-      fullName: z.string().trim().min(2, 'Please enter at least 2 characters.').max(120),
+      fullName: z.string().trim().min(2, 'Please enter at least 2 characters.').max(120).optional(),
+      phone: z.string().trim().max(30).optional(),
+      preferredPaymentMethod: z.enum(['paypal', 'stripe', 'payoneer']).optional(),
     });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile name.' });
+    if (
+      !parsed.success ||
+      (!parsed.data.fullName &&
+        parsed.data.phone === undefined &&
+        !parsed.data.preferredPaymentMethod)
+    ) {
+      res.status(400).json({
+        error: parsed.success ? 'No profile changes supplied.' : parsed.error.issues[0]?.message || 'Invalid profile fields.',
+      });
       return;
     }
     try {
@@ -2205,12 +2214,35 @@ async function startServer() {
         res.status(401).json({ error: 'Invalid or expired session.' });
         return;
       }
-      await updateCustomerProfileName(data.user.id, data.user.email, parsed.data.fullName);
+      await updateCustomerProfileName(
+        data.user.id,
+        data.user.email,
+        parsed.data.fullName,
+        parsed.data.phone,
+        parsed.data.preferredPaymentMethod,
+      );
+      const existingName =
+        typeof data.user.user_metadata?.full_name === 'string'
+          ? data.user.user_metadata.full_name
+          : undefined;
+      const existingPhone =
+        typeof data.user.user_metadata?.phone === 'string'
+          ? data.user.user_metadata.phone
+          : undefined;
+      const existingPay = data.user.user_metadata?.preferred_payment_method;
+      const resolvedPay =
+        parsed.data.preferredPaymentMethod ||
+        (existingPay === 'paypal' || existingPay === 'stripe' || existingPay === 'payoneer'
+          ? existingPay
+          : undefined);
       res.json({
         user: {
           id: data.user.id,
           email: data.user.email,
-          fullName: parsed.data.fullName,
+          fullName: parsed.data.fullName ?? existingName,
+          phone: parsed.data.phone !== undefined ? parsed.data.phone : existingPhone,
+          preferredPaymentMethod: resolvedPay,
+          emailVerified: Boolean(data.user.email_confirmed_at),
         },
       });
     } catch (err) {

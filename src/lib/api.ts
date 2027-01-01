@@ -72,6 +72,28 @@ export function getCustomerToken(): string | null {
   return customerToken;
 }
 
+const PREFERRED_PAY_KEY = 'zc_preferred_payment_method';
+
+export function getSavedPreferredPaymentMethod(): PaymentMethod | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(PREFERRED_PAY_KEY);
+    return val === 'paypal' || val === 'stripe' || val === 'payoneer' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedPreferredPaymentMethod(method: PaymentMethod | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (method) localStorage.setItem(PREFERRED_PAY_KEY, method);
+    else localStorage.removeItem(PREFERRED_PAY_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 // Keep the legacy API bearer-token slot synchronized with Supabase's persisted
 // session (including refreshed access tokens), without storing admin credentials.
 supabaseBrowser.auth.onAuthStateChange((event, session) => {
@@ -81,6 +103,36 @@ supabaseBrowser.auth.onAuthStateChange((event, session) => {
     setCustomerToken(null);
   }
 });
+
+type ApiFetchError = Error & {
+  status?: number;
+  code?: string;
+  retryAfterSeconds?: number;
+  isStaticFallback?: boolean;
+};
+
+function createApiError(
+  message: string,
+  status?: number,
+  code?: string,
+  retryAfterSeconds?: number,
+  isStaticFallback?: boolean,
+): ApiFetchError {
+  const err = new Error(message) as ApiFetchError;
+  if (status !== undefined) err.status = status;
+  if (code) err.code = code;
+  if (retryAfterSeconds !== undefined) err.retryAfterSeconds = retryAfterSeconds;
+  if (isStaticFallback) err.isStaticFallback = true;
+  return err;
+}
+
+function isStaticOrUnavailableBackendError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as ApiFetchError;
+  if (e.isStaticFallback) return true;
+  if (e.status === 404 || e.status === 405 || e.status === 501 || e.status === 503) return true;
+  return false;
+}
 
 async function apiFetch<T>(
   url: string,
@@ -98,36 +150,48 @@ async function apiFetch<T>(
   }
   const res = await fetch(url, { ...options, headers });
   const text = await res.text();
+  const trimmed = text.trim();
+  const looksLikeHtml = trimmed.startsWith('<!') || trimmed.startsWith('<html');
+
   let json: unknown = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    json = {};
+  if (!looksLikeHtml && trimmed) {
+    try {
+      json = JSON.parse(trimmed);
+    } catch {
+      json = {};
+    }
   }
+
+  if (res.ok && looksLikeHtml) {
+    throw createApiError(
+      'Service is temporarily unavailable from static hosting.',
+      503,
+      'static_fallback',
+      undefined,
+      true,
+    );
+  }
+
   if (!res.ok) {
     const errBody = json as { error?: string; code?: string };
+    const isMethodBlocked = res.status === 405;
     const errMsg =
       errBody?.error ||
-      (res.status === 405
-        ? 'The backend API rejected this request method (405). Open the live full-stack app URL rather than a static preview so server login routes are active.'
+      (isMethodBlocked
+        ? 'Live server endpoint is currently unreachable.'
         : `Request failed (${res.status})`);
     const retryAfterHeader = res.headers.get('Retry-After');
     const retryAfterSeconds = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : undefined;
-    const err = new Error(errMsg) as Error & {
-      status?: number;
-      code?: string;
-      retryAfterSeconds?: number;
-    };
-    err.status = res.status;
-    if (errBody?.code) err.code = errBody.code;
-    if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds! > 0) {
-      err.retryAfterSeconds = retryAfterSeconds;
-    }
-    throw err;
+    throw createApiError(
+      errMsg,
+      res.status,
+      errBody?.code,
+      Number.isFinite(retryAfterSeconds) && retryAfterSeconds! > 0 ? retryAfterSeconds : undefined,
+      isMethodBlocked || looksLikeHtml,
+    );
   }
   return json as T;
 }
-
 
 type SupabaseAuthErrorLike = {
   message: string;
@@ -156,12 +220,218 @@ function toCustomerUser(user: {
   user_metadata?: Record<string, unknown>;
 }): CustomerUser {
   const fullName = user.user_metadata?.full_name;
+  const phone = user.user_metadata?.phone;
+  const prefPay = user.user_metadata?.preferred_payment_method;
+  const validPay =
+    prefPay === 'paypal' || prefPay === 'stripe' || prefPay === 'payoneer' ? prefPay : undefined;
+  if (validPay) setSavedPreferredPaymentMethod(validPay);
   return {
     id: user.id,
     email: user.email ?? '',
-    fullName: typeof fullName === 'string' ? fullName : undefined,
+    fullName: typeof fullName === 'string' && fullName.trim() ? fullName : undefined,
+    ...(typeof phone === 'string' && phone.trim() ? { phone } : {}),
+    ...(validPay ? { preferredPaymentMethod: validPay } : {}),
     emailVerified: Boolean(user.email_confirmed_at),
   };
+}
+
+function inferUsCarrierClient(trackingNumber: string | null): PublicOrderTracking['carrier'] {
+  const raw = trackingNumber?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/\s+/g, '');
+  if (/^1Z[A-Z0-9]{16}$/i.test(cleaned)) {
+    return { name: 'UPS', trackingUrl: `https://www.ups.com/track?tracknum=${encodeURIComponent(cleaned)}` };
+  }
+  if (/^(94|92|93|95|82)\d{18,22}$/.test(cleaned) || /^[A-Z]{2}\d{9}US$/i.test(cleaned)) {
+    return { name: 'USPS', trackingUrl: `https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(cleaned)}` };
+  }
+  if (/^\d{12}$|^\d{15}$|^\d{20}$|^\d{22}$/.test(cleaned)) {
+    return { name: 'FedEx', trackingUrl: `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(cleaned)}` };
+  }
+  return { name: 'US Carrier', trackingUrl: null };
+}
+
+type SupabaseOrderRow = {
+  id: string;
+  order_number: string;
+  customer_name: string;
+  customer_email: string;
+  shipping_address: string;
+  shipping_city: string;
+  shipping_state: string;
+  shipping_zip: string;
+  subtotal: number;
+  discount_total: number;
+  shipping_amount: number;
+  tax_amount: number;
+  total_amount: number;
+  payment_method: PaymentMethod;
+  payment_status: CustomerOrderSummary['paymentStatus'];
+  order_status: OrderStatus;
+  tracking_number: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type SupabaseOrderItemRow = {
+  id: string;
+  order_id: string;
+  product_id: string | null;
+  variant_id: string | null;
+  product_title: string;
+  product_image: string;
+  sku: string;
+  size: string;
+  color: string;
+  quantity: number;
+  unit_price: number;
+  discount_amount: number;
+  line_total: number;
+};
+
+function buildClientTrackingFromRow(
+  order: SupabaseOrderRow,
+  items: SupabaseOrderItemRow[],
+  includeFullAddress: boolean,
+): OrderTrackingDetails {
+  const status = order.order_status;
+  const stageOrder: Array<'Pending' | 'Paid' | 'Processing' | 'Shipped' | 'Delivered'> = [
+    'Pending',
+    'Paid',
+    'Processing',
+    'Shipped',
+    'Delivered',
+  ];
+  const isHalted = status === 'Cancelled' || status === 'Refunded';
+  const currentIndex = isHalted ? -1 : stageOrder.indexOf(status);
+  const baseSteps: Array<{ key: 'placed' | 'paid' | 'processing' | 'shipped' | 'delivered'; label: string; description: string }> = [
+    { key: 'placed', label: 'Order Placed', description: 'We received your order details and reserved stock.' },
+    { key: 'paid', label: 'Payment Confirmed', description: 'Payment has been verified for fulfillment.' },
+    { key: 'processing', label: 'Preparing Shipment', description: 'Our team is inspecting, folding, and packing your pieces.' },
+    { key: 'shipped', label: 'Shipped', description: 'Your parcel has been handed off to the US carrier.' },
+    { key: 'delivered', label: 'Delivered', description: 'Delivered to your US shipping destination.' },
+  ];
+
+  const timeline: OrderTrackingDetails['timeline'] = isHalted
+    ? [
+        { ...baseSteps[0], state: 'complete', timestamp: order.created_at },
+        {
+          key: status === 'Cancelled' ? 'cancelled' : 'refunded',
+          label: status === 'Cancelled' ? 'Order Cancelled' : 'Order Refunded',
+          description:
+            status === 'Cancelled'
+              ? 'This order was cancelled before final delivery.'
+              : 'This order has been refunded to the original payment method.',
+          state: 'halted',
+          timestamp: order.updated_at,
+        },
+      ]
+    : baseSteps.map((step, idx) => ({
+        ...step,
+        state:
+          idx < currentIndex || (status === 'Delivered' && idx === currentIndex)
+            ? 'complete'
+            : idx === currentIndex
+              ? 'current'
+              : 'upcoming',
+        timestamp:
+          idx === 0
+            ? order.created_at
+            : idx <= currentIndex
+              ? order.updated_at
+              : null,
+      }));
+
+  let estimatedWindow = '5–7 business days after payment confirmation';
+  if (status === 'Paid' || status === 'Processing') {
+    estimatedWindow = 'Packing now — estimated delivery in 4–6 business days';
+  } else if (status === 'Shipped') {
+    estimatedWindow = 'In transit — typically arrives in 2–5 business days';
+  } else if (status === 'Delivered') {
+    estimatedWindow = 'Delivered';
+  } else if (status === 'Cancelled') {
+    estimatedWindow = 'Cancelled';
+  } else if (status === 'Refunded') {
+    estimatedWindow = 'Refunded';
+  }
+
+  return {
+    orderNumber: order.order_number,
+    paymentStatus: order.payment_status,
+    orderStatus: order.order_status,
+    paymentMethod: order.payment_method,
+    subtotal: Number(order.subtotal),
+    discountTotal: Number(order.discount_total),
+    shippingAmount: Number(order.shipping_amount),
+    taxAmount: Number(order.tax_amount),
+    totalAmount: Number(order.total_amount),
+    currency: 'USD',
+    trackingNumber: order.tracking_number,
+    carrier: inferUsCarrierClient(order.tracking_number),
+    estimatedWindow,
+    destination: includeFullAddress
+      ? {
+          city: order.shipping_city,
+          state: order.shipping_state,
+          country: 'US',
+          name: order.customer_name,
+          address: order.shipping_address,
+          zip: order.shipping_zip,
+        }
+      : {
+          city: order.shipping_city,
+          state: order.shipping_state,
+          country: 'US',
+        },
+    items: items.map((item) => ({
+      id: item.id,
+      orderId: item.order_id,
+      productId: item.product_id ?? null,
+      variantId: item.variant_id ?? null,
+      productTitle: item.product_title,
+      productImage: item.product_image,
+      sku: item.sku,
+      size: item.size,
+      color: item.color,
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unit_price),
+      discountAmount: Number(item.discount_amount),
+      lineTotal: Number(item.line_total),
+    })),
+    timeline,
+    createdAt: order.created_at,
+    updatedAt: order.updated_at,
+    supportEmail: 'support@zebracreation.us',
+    refreshedAt: new Date().toISOString(),
+  };
+}
+
+async function queryOwnOrderViaSupabase(
+  query: string,
+  requireEmail?: string,
+): Promise<{ order: SupabaseOrderRow; items: SupabaseOrderItemRow[] } | null> {
+  const { data: userData } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+  if (!userData.user?.id) return null;
+
+  const cleanQuery = query.trim().replace(/\s+/g, '').toUpperCase();
+  const { data: orderRows, error } = await supabaseBrowser
+    .from('orders')
+    .select('*')
+    .or(`tracking_number.ilike.${cleanQuery},order_number.eq.${cleanQuery}`)
+    .limit(1);
+
+  if (error || !orderRows || orderRows.length === 0) return null;
+  const order = orderRows[0] as SupabaseOrderRow;
+  if (requireEmail && order.customer_email.toLowerCase() !== requireEmail.trim().toLowerCase()) {
+    return null;
+  }
+
+  const { data: itemRows } = await supabaseBrowser
+    .from('order_items')
+    .select('*')
+    .eq('order_id', order.id);
+
+  return { order, items: (itemRows ?? []) as SupabaseOrderItemRow[] };
 }
 
 export interface CatalogResponse {
@@ -266,17 +536,74 @@ export const storefrontApi = {
         body: JSON.stringify(payload),
       },
     ),
-  lookupOrder: (orderNumber: string, email: string) =>
-    apiFetch<{ tracking: OrderTrackingDetails }>('/api/orders/lookup', {
-      method: 'POST',
-      body: JSON.stringify({ orderNumber, email }),
-    }),
-  trackById: (trackingId: string) =>
-    apiFetch<{ tracking: PublicOrderTracking }>('/api/orders/track-by-id', {
-      method: 'POST',
-      cache: 'no-store',
-      body: JSON.stringify({ trackingId }),
-    }),
+  lookupOrder: async (orderNumber: string, email: string): Promise<{ tracking: OrderTrackingDetails }> => {
+    try {
+      return await apiFetch<{ tracking: OrderTrackingDetails }>('/api/orders/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ orderNumber, email }),
+      });
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const ownMatch = await queryOwnOrderViaSupabase(orderNumber, email);
+      if (ownMatch) {
+        return { tracking: buildClientTrackingFromRow(ownMatch.order, ownMatch.items, false) };
+      }
+      throw new Error(
+        'We could not find an order matching that order number and email. Sign in to view orders linked to your account.',
+      );
+    }
+  },
+  trackById: async (trackingId: string): Promise<{ tracking: PublicOrderTracking }> => {
+    const clean = trackingId.trim().replace(/\s+/g, '').toUpperCase();
+    try {
+      return await apiFetch<{ tracking: PublicOrderTracking }>('/api/orders/track-by-id', {
+        method: 'POST',
+        cache: 'no-store',
+        body: JSON.stringify({ trackingId: clean }),
+      });
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      // Fallback 1: GET endpoint if proxy only blocks POST
+      try {
+        return await apiFetch<{ tracking: PublicOrderTracking }>(
+          `/api/orders/track-by-id/${encodeURIComponent(clean)}`,
+          { cache: 'no-store' },
+        );
+      } catch (getErr) {
+        if (!isStaticOrUnavailableBackendError(getErr)) throw getErr;
+      }
+      // Fallback 2: Authenticated customer's own order via Supabase RLS
+      const ownMatch = await queryOwnOrderViaSupabase(clean);
+      if (ownMatch) {
+        const full = buildClientTrackingFromRow(ownMatch.order, ownMatch.items, false);
+        return {
+          tracking: {
+            trackingQuery: clean,
+            orderNumber: full.orderNumber,
+            orderStatus: full.orderStatus,
+            paymentStatus: full.paymentStatus,
+            trackingNumber: full.trackingNumber,
+            carrier: full.carrier,
+            estimatedWindow: full.estimatedWindow,
+            destination: {
+              city: ownMatch.order.shipping_city,
+              state: ownMatch.order.shipping_state,
+              country: 'US',
+            },
+            itemCount: ownMatch.items.reduce((sum, item) => sum + Number(item.quantity), 0),
+            timeline: full.timeline,
+            createdAt: full.createdAt,
+            updatedAt: full.updatedAt,
+            supportEmail: full.supportEmail,
+            refreshedAt: full.refreshedAt,
+          },
+        };
+      }
+      throw new Error(
+        'No shipment or order matched that Tracking ID yet. Double-check the ID or sign in if you ordered with an account.',
+      );
+    }
+  },
   uploadReviewPhoto: async (file: File): Promise<{ url: string; storage: 'supabase' | 'local' }> => {
     const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
     if (!allowedTypes.includes(file.type)) {
@@ -459,29 +786,151 @@ export const customerApi = {
     return { ok: true };
   },
   me: async () => {
-    // The explicit JWT fallback keeps existing customer sessions valid during rollout.
     const { data, error } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
     if (error) throwSupabaseAuthError(error);
     if (!data.user) throw new Error('Customer session is not authenticated.');
     return { user: toCustomerUser(data.user) };
   },
-  updateProfile: (fullName: string) =>
-    apiFetch<{ user: CustomerUser }>(
+  updateProfile: async (
+    input:
+      | string
+      | {
+          fullName?: string;
+          phone?: string;
+          preferredPaymentMethod?: PaymentMethod;
+        },
+  ): Promise<{ user: CustomerUser }> => {
+    const payload = typeof input === 'string' ? { fullName: input } : input;
+    const metadataPatch: Record<string, unknown> = {};
+    if (payload.fullName?.trim()) metadataPatch.full_name = payload.fullName.trim();
+    if (payload.phone !== undefined) metadataPatch.phone = payload.phone.trim();
+    if (payload.preferredPaymentMethod) {
+      metadataPatch.preferred_payment_method = payload.preferredPaymentMethod;
+      setSavedPreferredPaymentMethod(payload.preferredPaymentMethod);
+    }
+
+    const { data, error } = await supabaseBrowser.auth.updateUser({ data: metadataPatch });
+    if (error) throwSupabaseAuthError(error);
+    if (!data.user) throw new Error('Unable to update your profile.');
+
+    // Best-effort sync to server DB if Express backend is active
+    void apiFetch<{ user: CustomerUser }>(
       '/api/auth/customer/profile',
-      { method: 'PATCH', body: JSON.stringify({ fullName }) },
+      { method: 'PATCH', body: JSON.stringify(payload) },
       'customer',
-    ),
-  getOrders: () =>
-    apiFetch<{ orders: CustomerOrderSummary[] }>('/api/customer/orders', {}, 'customer'),
-  trackOrder: (orderNumber: string) =>
-    apiFetch<{ tracking: OrderTrackingDetails }>(
-      `/api/customer/orders/${encodeURIComponent(orderNumber)}/track`,
-      {},
-      'customer',
-    ),
-  getAddresses: () =>
-    apiFetch<{ addresses: SavedAddress[] }>('/api/customer/addresses', {}, 'customer'),
-  saveAddress: (payload: {
+    ).catch(() => undefined);
+
+    return { user: toCustomerUser(data.user) };
+  },
+  getOrders: async (): Promise<{ orders: CustomerOrderSummary[] }> => {
+    try {
+      return await apiFetch<{ orders: CustomerOrderSummary[] }>('/api/customer/orders', {}, 'customer');
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const { data: userData, error: authErr } = await supabaseBrowser.auth.getUser(
+        getCustomerToken() ?? undefined,
+      );
+      if (authErr || !userData.user?.id) return { orders: [] };
+      const { data: orderRows, error } = await supabaseBrowser
+        .from('orders')
+        .select('*')
+        .eq('user_id', userData.user.id)
+        .order('created_at', { ascending: false });
+      if (error) return { orders: [] };
+      const rows = (orderRows ?? []) as SupabaseOrderRow[];
+      if (rows.length === 0) return { orders: [] };
+
+      const { data: itemRows } = await supabaseBrowser
+        .from('order_items')
+        .select('*')
+        .in(
+          'order_id',
+          rows.map((r) => r.id),
+        );
+      const itemsList = (itemRows ?? []) as SupabaseOrderItemRow[];
+      return {
+        orders: rows.map((order) => {
+          const matchedItems = itemsList.filter((i) => i.order_id === order.id);
+          return {
+            id: order.id,
+            orderNumber: order.order_number,
+            orderStatus: order.order_status,
+            paymentStatus: order.payment_status,
+            paymentMethod: order.payment_method,
+            totalAmount: Number(order.total_amount),
+            currency: 'USD',
+            itemCount: matchedItems.reduce((sum, i) => sum + Number(i.quantity), 0),
+            trackingNumber: order.tracking_number,
+            destinationCity: order.shipping_city,
+            destinationState: order.shipping_state,
+            createdAt: order.created_at,
+            updatedAt: order.updated_at,
+            previewImage: matchedItems[0]?.product_image || null,
+            previewTitle: matchedItems[0]?.product_title || 'Zebra Creation Order',
+            items: matchedItems.map((i) => ({
+              id: i.id,
+              productId: i.product_id,
+              variantId: i.variant_id,
+              productTitle: i.product_title,
+              productImage: i.product_image,
+              sku: i.sku,
+              size: i.size,
+              color: i.color,
+              quantity: Number(i.quantity),
+              unitPrice: Number(i.unit_price),
+              lineTotal: Number(i.line_total),
+            })),
+          };
+        }),
+      };
+    }
+  },
+  trackOrder: async (orderNumber: string): Promise<{ tracking: OrderTrackingDetails }> => {
+    try {
+      return await apiFetch<{ tracking: OrderTrackingDetails }>(
+        `/api/customer/orders/${encodeURIComponent(orderNumber)}/track`,
+        {},
+        'customer',
+      );
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const ownMatch = await queryOwnOrderViaSupabase(orderNumber);
+      if (!ownMatch) throw new Error('Order tracking details could not be loaded right now.');
+      return { tracking: buildClientTrackingFromRow(ownMatch.order, ownMatch.items, true) };
+    }
+  },
+  getAddresses: async (): Promise<{ addresses: SavedAddress[] }> => {
+    try {
+      return await apiFetch<{ addresses: SavedAddress[] }>('/api/customer/addresses', {}, 'customer');
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const { data: userData } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+      if (!userData.user?.id) return { addresses: [] };
+      const { data, error } = await supabaseBrowser
+        .from('customer_addresses')
+        .select('*')
+        .eq('user_id', userData.user.id)
+        .order('is_default', { ascending: false })
+        .order('updated_at', { ascending: false });
+      if (error || !data) return { addresses: [] };
+      return {
+        addresses: (data as Array<Record<string, unknown>>).map((row) => ({
+          id: String(row.id),
+          label: String(row.label ?? 'Home'),
+          fullName: String(row.full_name ?? ''),
+          phone: String(row.phone ?? ''),
+          address: String(row.address ?? ''),
+          city: String(row.city ?? ''),
+          state: String(row.state ?? ''),
+          zip: String(row.zip ?? ''),
+          isDefault: Boolean(row.is_default),
+          createdAt: String(row.created_at ?? ''),
+          updatedAt: String(row.updated_at ?? ''),
+        })),
+      };
+    }
+  },
+  saveAddress: async (payload: {
     id?: string;
     label: string;
     fullName: string;
@@ -491,24 +940,106 @@ export const customerApi = {
     state: string;
     zip: string;
     isDefault?: boolean;
-  }) =>
-    apiFetch<{ address: SavedAddress; addresses: SavedAddress[] }>(
-      '/api/customer/addresses',
-      { method: 'POST', body: JSON.stringify(payload) },
-      'customer',
-    ),
-  setDefaultAddress: (id: string) =>
-    apiFetch<{ addresses: SavedAddress[] }>(
-      `/api/customer/addresses/${encodeURIComponent(id)}/default`,
-      { method: 'PATCH' },
-      'customer',
-    ),
-  deleteAddress: (id: string) =>
-    apiFetch<{ addresses: SavedAddress[] }>(
-      `/api/customer/addresses/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-      'customer',
-    ),
+  }): Promise<{ address: SavedAddress; addresses: SavedAddress[] }> => {
+    try {
+      return await apiFetch<{ address: SavedAddress; addresses: SavedAddress[] }>(
+        '/api/customer/addresses',
+        { method: 'POST', body: JSON.stringify(payload) },
+        'customer',
+      );
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const { data: userData } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+      if (!userData.user?.id) throw new Error('Please sign in again to save your shipping address.');
+      const userId = userData.user.id;
+      const now = new Date().toISOString();
+      const { addresses: current } = await customerApi.getAddresses();
+      const shouldBeDefault = Boolean(payload.isDefault) || current.length === 0;
+      if (shouldBeDefault) {
+        await supabaseBrowser
+          .from('customer_addresses')
+          .update({ is_default: false, updated_at: now })
+          .eq('user_id', userId);
+      }
+      const id = payload.id || `addr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const row = {
+        id,
+        user_id: userId,
+        label: payload.label.trim() || 'Home',
+        full_name: payload.fullName.trim(),
+        phone: (payload.phone ?? '').trim(),
+        address: payload.address.trim(),
+        city: payload.city.trim(),
+        state: payload.state.trim().toUpperCase(),
+        zip: payload.zip.trim(),
+        is_default: shouldBeDefault,
+        updated_at: now,
+        created_at: now,
+      };
+      const { error } = await supabaseBrowser.from('customer_addresses').upsert(row, { onConflict: 'id' });
+      if (error) {
+        throw new Error('Saved addresses require the customer_addresses migration in Supabase.');
+      }
+      const { addresses } = await customerApi.getAddresses();
+      const saved = addresses.find((a) => a.id === id) ?? {
+        id,
+        label: row.label,
+        fullName: row.full_name,
+        phone: row.phone,
+        address: row.address,
+        city: row.city,
+        state: row.state,
+        zip: row.zip,
+        isDefault: row.is_default,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return { address: saved, addresses };
+    }
+  },
+  setDefaultAddress: async (id: string): Promise<{ addresses: SavedAddress[] }> => {
+    try {
+      return await apiFetch<{ addresses: SavedAddress[] }>(
+        `/api/customer/addresses/${encodeURIComponent(id)}/default`,
+        { method: 'PATCH' },
+        'customer',
+      );
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const { data: userData } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+      if (!userData.user?.id) throw new Error('Please sign in again to update your address.');
+      const now = new Date().toISOString();
+      await supabaseBrowser
+        .from('customer_addresses')
+        .update({ is_default: false, updated_at: now })
+        .eq('user_id', userData.user.id);
+      await supabaseBrowser
+        .from('customer_addresses')
+        .update({ is_default: true, updated_at: now })
+        .eq('id', id)
+        .eq('user_id', userData.user.id);
+      return customerApi.getAddresses();
+    }
+  },
+  deleteAddress: async (id: string): Promise<{ addresses: SavedAddress[] }> => {
+    try {
+      return await apiFetch<{ addresses: SavedAddress[] }>(
+        `/api/customer/addresses/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        'customer',
+      );
+    } catch (err) {
+      if (!isStaticOrUnavailableBackendError(err)) throw err;
+      const { data: userData } = await supabaseBrowser.auth.getUser(getCustomerToken() ?? undefined);
+      if (!userData.user?.id) throw new Error('Please sign in again to remove this address.');
+      await supabaseBrowser
+        .from('customer_addresses')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', userData.user.id);
+      return customerApi.getAddresses();
+    }
+  },
 };
 
 export const adminApi = {

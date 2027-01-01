@@ -2,33 +2,47 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
+  CreditCard,
   ExternalLink,
   LogOut,
   Mail,
   MapPin,
   Package,
   PackageSearch,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCw,
   Search,
   ShieldCheck,
+  ShoppingBag,
   Trash2,
+  Wallet,
+  X,
 } from 'lucide-react';
-import { customerApi, setCustomerToken, storefrontApi } from '../lib/api';
+import {
+  customerApi,
+  getSavedPreferredPaymentMethod,
+  setCustomerToken,
+  setSavedPreferredPaymentMethod,
+  storefrontApi,
+} from '../lib/api';
 import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
 import { OrderTrackingModal } from './OrderTrackingModal';
+import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type {
+  CheckoutQuote,
   CustomerOrderItemSummary,
   CustomerOrderSummary,
   CustomerUser,
   OrderTrackingDetails,
+  PaymentMethod,
   PublicOrderTracking,
   SavedAddress,
 } from '../types/store';
 
 type AuthMode = 'login' | 'signup' | 'magic-link' | 'forgot' | 'reset';
+type AccountTab = 'orders' | 'addresses' | 'payment';
 
 interface CustomerAccountViewProps {
   supabaseConfigured: boolean;
@@ -38,6 +52,7 @@ interface CustomerAccountViewProps {
   onClearAuthCallbackMessage?: () => void;
   customerUser: CustomerUser | null;
   onCustomerAuthChange: (user: CustomerUser | null) => void;
+  paymentProviders?: CheckoutQuote['paymentProviders'] | null;
   onNavigateContact: () => void;
   onNavigateShop: () => void;
   onNavigateTrack?: (trackingId?: string) => void;
@@ -66,33 +81,50 @@ function formatDate(iso: string): string {
   });
 }
 
+function getMemberDisplayName(user: CustomerUser): string {
+  const trimmed = (user.fullName ?? '').trim();
+  return trimmed.length > 0 ? trimmed : 'Zebra Creation Member';
+}
+
+function getMemberInitials(user: CustomerUser): string {
+  const trimmed = (user.fullName ?? '').trim();
+  if (!trimmed) return 'ZC';
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+}
+
 export function CustomerAccountView({
-  supabaseConfigured,
   authCallbackMessage = null,
   onClearAuthCallbackMessage,
   customerUser,
   onCustomerAuthChange,
+  paymentProviders = null,
   onNavigateContact,
   onNavigateShop,
   onNavigateTrack,
   onRepeatOrder,
   prefillOrderNumber = '',
 }: CustomerAccountViewProps) {
-  // Tracking Mode Toggle in Account Right Column ('id-only' default vs 'receipt')
+  // Signed-in workspace navigation & profile editing
+  const [accountTab, setAccountTab] = useState<AccountTab>('orders');
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+
+  // Tracking Mode Toggle in Track Column ('id-only' default vs 'receipt')
   const [lookupMode, setLookupMode] = useState<'id-only' | 'receipt'>('id-only');
   const [quickTrackInput, setQuickTrackInput] = useState(prefillOrderNumber);
   const [quickTrackLoading, setQuickTrackLoading] = useState(false);
   const [quickTrackError, setQuickTrackError] = useState<string | null>(null);
   const [quickTrackResult, setQuickTrackResult] = useState<PublicOrderTracking | null>(null);
 
-  // Verified Email + Order Number Lookup (for full receipt/items breakdown)
+  // Receipt Lookup (never pre-populated with signed-in customer email to protect privacy)
   const [lookupNumber, setLookupNumber] = useState(prefillOrderNumber);
-  const [lookupEmail, setLookupEmail] = useState(customerUser?.email ?? '');
+  const [lookupEmail, setLookupEmail] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [recentLookups, setRecentLookups] = useState<RecentLookupEntry[]>([]);
 
-  // Supabase Passwordless Magic Link Auth state
+  // Passwordless Email Magic Link & Google Sign-In state
   const [authEmail, setAuthEmail] = useState('');
   const [magicLinkSent, setMagicLinkSent] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -100,6 +132,7 @@ export function CustomerAccountView({
   const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [recoveryCooldownSeconds, setRecoveryCooldownSeconds] = useState(0);
   const recoveryRequestInFlight = useRef(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   useEffect(() => {
     if (recoveryCooldownSeconds <= 0) return;
@@ -109,22 +142,31 @@ export function CustomerAccountView({
     return () => window.clearTimeout(timeout);
   }, [recoveryCooldownSeconds]);
 
-  // Orders, Saved Addresses & Profile state
+  // Orders, Profile & Payment Method state
   const [orders, setOrders] = useState<CustomerOrderSummary[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [repeatNotice, setRepeatNotice] = useState<string | null>(null);
+
   const [profileNameDraft, setProfileNameDraft] = useState(customerUser?.fullName ?? '');
+  const [profilePhoneDraft, setProfilePhoneDraft] = useState(customerUser?.phone ?? '');
+  const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>(
+    customerUser?.preferredPaymentMethod ?? getSavedPreferredPaymentMethod() ?? 'paypal',
+  );
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [paymentSaving, setPaymentSaving] = useState(false);
+  const [paymentMsg, setPaymentMsg] = useState<string | null>(null);
 
+  // Saved US Shipping Addresses state
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [addressesLoading, setAddressesLoading] = useState(false);
   const [addressError, setAddressError] = useState<string | null>(null);
   const [addressFormOpen, setAddressFormOpen] = useState(false);
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrFullName, setAddrFullName] = useState(customerUser?.fullName ?? '');
-  const [addrPhone, setAddrPhone] = useState('');
+  const [addrPhone, setAddrPhone] = useState(customerUser?.phone ?? '');
   const [addrStreet, setAddrStreet] = useState('');
   const [addrCity, setAddrCity] = useState('');
   const [addrState, setAddrState] = useState('NY');
@@ -158,16 +200,21 @@ export function CustomerAccountView({
 
   useEffect(() => {
     setProfileNameDraft(customerUser?.fullName ?? '');
+    setProfilePhoneDraft(customerUser?.phone ?? '');
+    if (customerUser?.preferredPaymentMethod) {
+      setPreferredPayment(customerUser.preferredPaymentMethod);
+      setSavedPreferredPaymentMethod(customerUser.preferredPaymentMethod);
+    }
     if (customerUser?.fullName && !addrFullName) {
       setAddrFullName(customerUser.fullName);
     }
-    if (customerUser?.email && !lookupEmail) {
-      setLookupEmail(customerUser.email);
+    if (customerUser?.phone && !addrPhone) {
+      setAddrPhone(customerUser.phone);
     }
-  }, [customerUser, lookupEmail, addrFullName]);
+  }, [customerUser, addrFullName, addrPhone]);
 
   const loadCustomerOrders = useCallback(async () => {
-    if (!customerUser || !supabaseConfigured) return;
+    if (!customerUser) return;
     setOrdersLoading(true);
     setOrdersError(null);
     try {
@@ -175,18 +222,19 @@ export function CustomerAccountView({
       setOrders(res.orders);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to load your orders.';
-      setOrdersError(msg);
       if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('authentication')) {
         setCustomerToken(null);
         onCustomerAuthChange(null);
+      } else {
+        setOrdersError(msg);
       }
     } finally {
       setOrdersLoading(false);
     }
-  }, [customerUser, supabaseConfigured, onCustomerAuthChange]);
+  }, [customerUser, onCustomerAuthChange]);
 
   const loadCustomerAddresses = useCallback(async () => {
-    if (!customerUser || !supabaseConfigured) return;
+    if (!customerUser) return;
     setAddressesLoading(true);
     setAddressError(null);
     try {
@@ -197,17 +245,19 @@ export function CustomerAccountView({
     } finally {
       setAddressesLoading(false);
     }
-  }, [customerUser, supabaseConfigured]);
+  }, [customerUser]);
 
   useEffect(() => {
-    if (customerUser && supabaseConfigured) {
+    if (customerUser) {
       void loadCustomerOrders();
       void loadCustomerAddresses();
-    } else if (!customerUser) {
+    } else {
       setOrders([]);
       setAddresses([]);
+      setEditProfileOpen(false);
+      setLookupEmail('');
     }
-  }, [customerUser, supabaseConfigured, loadCustomerOrders, loadCustomerAddresses]);
+  }, [customerUser, loadCustomerOrders, loadCustomerAddresses]);
 
   const handleQuickTrackSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -283,7 +333,9 @@ export function CustomerAccountView({
     if (addedCount === 0) {
       setRepeatNotice('Those items are currently out of stock or unavailable to reorder.');
     } else if (skippedCount > 0) {
-      setRepeatNotice(`Added ${addedCount} available item(s) to your bag (${skippedCount} unavailable).`);
+      setRepeatNotice(
+        `Added ${addedCount} available item(s) to your bag (${skippedCount} unavailable).`,
+      );
     }
   };
 
@@ -310,7 +362,6 @@ export function CustomerAccountView({
       setAddrStreet('');
       setAddrCity('');
       setAddrZip('');
-      setAddrPhone('');
       setAddrDefault(false);
       setAddressFormOpen(false);
     } catch (err) {
@@ -392,7 +443,7 @@ export function CustomerAccountView({
       const res = await customerApi.sendMagicLink(cleanEmail);
       setMagicLinkSent(true);
       setRecoveryCooldownSeconds(60);
-      setAuthInfo(res.message || 'We sent a secure magic sign-in link to your email address.');
+      setAuthInfo(res.message || 'We sent a secure sign-in link to your inbox.');
     } catch (err) {
       const status =
         err && typeof err === 'object' && 'status' in err
@@ -404,11 +455,9 @@ export function CustomerAccountView({
           : 0;
       if (status === 429) {
         setRecoveryCooldownSeconds(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60);
-        setAuthError(
-          'Email sending limit reached in Supabase. Please wait a moment before trying again, or configure Custom SMTP in your Supabase Auth settings.',
-        );
+        setAuthError('Please wait a moment before requesting another sign-in link.');
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Unable to send magic link right now.');
+        setAuthError(err instanceof Error ? err.message : 'Unable to send sign-in link right now.');
       }
     } finally {
       recoveryRequestInFlight.current = false;
@@ -428,26 +477,54 @@ export function CustomerAccountView({
     setAuthInfo(null);
     setAuthError(null);
     setMagicLinkSent(false);
+    setEditProfileOpen(false);
+    setProfileMsg(null);
+    setProfileError(null);
+    setPaymentMsg(null);
   };
 
-  const handleSaveProfileName = async (e: FormEvent) => {
+  const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
-    if (!customerUser || profileNameDraft.trim().length < 2) return;
+    if (!customerUser || profileNameDraft.trim().length < 2) {
+      setProfileError('Please enter a display name of at least 2 characters.');
+      return;
+    }
     setProfileSaving(true);
+    setProfileError(null);
     setProfileMsg(null);
-    setOrdersError(null);
     try {
-      const res = await customerApi.updateProfile(profileNameDraft.trim());
+      const res = await customerApi.updateProfile({
+        fullName: profileNameDraft.trim(),
+        phone: profilePhoneDraft.trim(),
+        preferredPaymentMethod: preferredPayment,
+      });
       onCustomerAuthChange(res.user);
-      setProfileMsg('Profile name updated.');
+      setProfileMsg('Profile saved.');
+      setEditProfileOpen(false);
     } catch (err) {
-      setOrdersError(err instanceof Error ? err.message : 'Unable to update profile.');
+      setProfileError(err instanceof Error ? err.message : 'Unable to save profile changes.');
     } finally {
       setProfileSaving(false);
     }
   };
 
-  const [googleBusy, setGoogleBusy] = useState(false);
+  const handleSavePreferredPayment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customerUser) return;
+    setPaymentSaving(true);
+    setPaymentMsg(null);
+    setProfileError(null);
+    try {
+      const res = await customerApi.updateProfile({ preferredPaymentMethod: preferredPayment });
+      onCustomerAuthChange(res.user);
+      setSavedPreferredPaymentMethod(preferredPayment);
+      setPaymentMsg('Default checkout payment method updated.');
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to save payment method.');
+    } finally {
+      setPaymentSaving(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -467,96 +544,83 @@ export function CustomerAccountView({
 
   const showSignedInAccount = Boolean(customerUser);
 
+  const paymentLabel =
+    preferredPayment === 'paypal'
+      ? 'PayPal'
+      : preferredPayment === 'stripe'
+        ? 'Credit / Debit Card (Stripe)'
+        : 'Payoneer Checkout';
+
   return (
     <section className="zc-section zc-scheme-paper">
       <div className="zc-container" style={{ maxWidth: 1140 }}>
-        {showSignedInAccount && (
+        {showSignedInAccount && customerUser && (
           <div className="zc-account-head">
-            <div>
-              <p className="zc-eyebrow">Customer Account</p>
-              <h1 className="zc-heading zc-account-title">Orders, Addresses &amp; Tracking</h1>
+            <div className="zc-member-summary">
+              <div className="zc-member-avatar" aria-hidden="true">
+                {getMemberInitials(customerUser)}
+              </div>
+              <div>
+                <p className="zc-eyebrow">Customer Account</p>
+                <h1 className="zc-heading zc-account-title">
+                  Welcome, {getMemberDisplayName(customerUser)}
+                </h1>
+                <p className="zc-member-meta">
+                  <span>{customerUser.emailVerified === false ? 'Account Active' : 'Verified Member'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Preferred: {paymentLabel}</span>
+                  {customerUser.phone ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="zc-tabular">{customerUser.phone}</span>
+                    </>
+                  ) : null}
+                  {!customerUser.fullName?.trim() && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        className="zc-auth-link-btn"
+                        onClick={() => setEditProfileOpen(true)}
+                      >
+                        Add display name
+                      </button>
+                    </>
+                  )}
+                </p>
+              </div>
             </div>
-            <button
-              type="button"
-              className="zc-btn zc-btn--outline zc-btn--sm"
-              onClick={handleSignOut}
-            >
-              <LogOut size={15} />
-              <span>Sign Out</span>
-            </button>
+
+            <div className="zc-member-actions">
+              <button
+                type="button"
+                className="zc-btn zc-btn--secondary zc-btn--sm"
+                onClick={() => {
+                  setEditProfileOpen((prev) => !prev);
+                  setProfileMsg(null);
+                  setProfileError(null);
+                }}
+              >
+                {editProfileOpen ? <X size={14} /> : <Pencil size={14} />}
+                <span>{editProfileOpen ? 'Close' : 'Edit Profile'}</span>
+              </button>
+              <button
+                type="button"
+                className="zc-btn zc-btn--outline zc-btn--sm"
+                onClick={handleSignOut}
+              >
+                <LogOut size={14} />
+                <span>Sign Out</span>
+              </button>
+            </div>
           </div>
         )}
 
         <div className="zc-account-grid">
-          {/* Primary Column: Simple Email + Google Login OR Signed-In Account */}
+          {/* Primary Column: International Passwordless Auth OR Member Account Workspace */}
           <div className="zc-card-panel">
             {showSignedInAccount && customerUser ? (
               <>
-                <div className="zc-account-panel-head">
-                  <div>
-                    <h2 className="zc-heading" style={{ fontSize: '1.55rem' }}>
-                      Order History
-                    </h2>
-                    <div className="zc-account-identity">
-                      <span className="zc-track-note">
-                        Signed in as{' '}
-                        <strong>
-                          {customerUser.fullName
-                            ? `${customerUser.fullName} (${customerUser.email})`
-                            : customerUser.email}
-                        </strong>
-                      </span>
-                      {customerUser.emailVerified !== undefined && (
-                        <span
-                          className={
-                            customerUser.emailVerified
-                              ? 'zc-verify-state zc-verify-state--ok'
-                              : 'zc-verify-state zc-verify-state--pending'
-                          }
-                        >
-                          <CheckCircle2 size={13} aria-hidden="true" />
-                          <span>
-                            {customerUser.emailVerified
-                              ? 'Email verified'
-                              : 'Verification pending'}
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {customerUser.emailVerified === false && (
-                      <button
-                        type="button"
-                        className="zc-btn zc-btn--outline zc-btn--sm"
-                        disabled={authSubmitting || recoveryCooldownSeconds > 0}
-                        onClick={() => {
-                          setAuthEmail(customerUser.email);
-                          void handleSendMagicLink();
-                        }}
-                      >
-                        <Mail size={14} />
-                        <span>
-                          {recoveryCooldownSeconds > 0
-                            ? `Wait ${recoveryCooldownSeconds}s`
-                            : 'Send Magic Link'}
-                        </span>
-                      </button>
-                    )}
-                    {supabaseConfigured && (
-                      <button
-                        type="button"
-                        className="zc-btn zc-btn--secondary zc-btn--sm"
-                        disabled={ordersLoading}
-                        onClick={() => void loadCustomerOrders()}
-                      >
-                        <RefreshCw size={14} className={ordersLoading ? 'zc-spin' : undefined} />
-                        <span>Refresh</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
                 {authInfo && (
                   <div className="zc-alert zc-alert--ok" role="status">
                     {authInfo}
@@ -567,152 +631,254 @@ export function CustomerAccountView({
                     {authError}
                   </div>
                 )}
-                {repeatNotice && (
-                  <div className="zc-alert zc-alert--info" role="status">
-                    {repeatNotice}
+                {profileMsg && (
+                  <div className="zc-alert zc-alert--ok" role="status">
+                    {profileMsg}
+                  </div>
+                )}
+                {profileError && (
+                  <div className="zc-alert zc-alert--error" role="alert">
+                    {profileError}
                   </div>
                 )}
 
-                {supabaseConfigured && (
-                  <form
-                    onSubmit={(e) => void handleSaveProfileName(e)}
-                    style={{
-                      display: 'flex',
-                      gap: 8,
-                      alignItems: 'center',
-                      marginBottom: 16,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <input
-                      type="text"
-                      className="zc-input"
-                      aria-label="Account display name"
-                      placeholder="Your full name"
-                      minLength={2}
-                      maxLength={120}
-                      style={{ flex: '1 1 200px' }}
-                      value={profileNameDraft}
-                      onChange={(e) => setProfileNameDraft(e.target.value)}
-                    />
-                    <button
-                      type="submit"
-                      className="zc-btn zc-btn--secondary zc-btn--sm"
-                      disabled={profileSaving || profileNameDraft.trim().length < 2}
-                    >
-                      {profileSaving ? 'Saving...' : 'Save Name'}
-                    </button>
-                    {profileMsg && (
-                      <span
-                        style={{
-                          fontSize: '0.82rem',
-                          color: 'var(--zc-primary)',
-                          fontWeight: 600,
-                        }}
+                {editProfileOpen && (
+                  <form onSubmit={(e) => void handleSaveProfile(e)} className="zc-profile-drawer">
+                    <div className="zc-profile-drawer__head">
+                      <div>
+                        <h2 className="zc-heading" style={{ fontSize: '1.35rem' }}>
+                          Edit Profile
+                        </h2>
+                        <p className="zc-track-note">
+                          Update your display name, contact number, and default checkout payment.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="zc-form-grid-2">
+                      <div className="zc-field">
+                        <label htmlFor="zc-profile-name" className="zc-label">
+                          Display Name *
+                        </label>
+                        <input
+                          id="zc-profile-name"
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={120}
+                          className="zc-input"
+                          placeholder="Your name"
+                          value={profileNameDraft}
+                          onChange={(e) => setProfileNameDraft(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="zc-field">
+                        <label htmlFor="zc-profile-phone" className="zc-label">
+                          Phone Number
+                        </label>
+                        <input
+                          id="zc-profile-phone"
+                          type="tel"
+                          maxLength={30}
+                          className="zc-input zc-tabular"
+                          placeholder="(555) 123-4567"
+                          value={profilePhoneDraft}
+                          onChange={(e) => setProfilePhoneDraft(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="zc-field" style={{ marginTop: 12 }}>
+                      <label htmlFor="zc-profile-payment" className="zc-label">
+                        Default Checkout Payment Method
+                      </label>
+                      <select
+                        id="zc-profile-payment"
+                        className="zc-input"
+                        value={preferredPayment}
+                        onChange={(e) => setPreferredPayment(e.target.value as PaymentMethod)}
                       >
-                        {profileMsg}
-                      </span>
-                    )}
+                        <option value="paypal">PayPal</option>
+                        <option value="stripe">Credit / Debit Card (Stripe)</option>
+                        <option value="payoneer">Payoneer Checkout</option>
+                      </select>
+                    </div>
+
+                    <div className="zc-profile-drawer__actions">
+                      <button
+                        type="submit"
+                        className="zc-btn zc-btn--sm"
+                        disabled={profileSaving || profileNameDraft.trim().length < 2}
+                      >
+                        {profileSaving ? 'Saving...' : 'Save Changes'}
+                      </button>
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--text zc-btn--sm"
+                        onClick={() => setEditProfileOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </form>
                 )}
 
-                {ordersError && (
-                  <div className="zc-alert zc-alert--error" role="alert">
-                    {ordersError}
-                  </div>
-                )}
+                <div className="zc-account-tabs" role="tablist" aria-label="Account sections">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={accountTab === 'orders'}
+                    className={`zc-account-tab ${accountTab === 'orders' ? 'zc-account-tab--active' : ''}`}
+                    onClick={() => setAccountTab('orders')}
+                  >
+                    <Package size={15} />
+                    <span>Orders</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={accountTab === 'addresses'}
+                    className={`zc-account-tab ${accountTab === 'addresses' ? 'zc-account-tab--active' : ''}`}
+                    onClick={() => setAccountTab('addresses')}
+                  >
+                    <MapPin size={15} />
+                    <span>Addresses</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={accountTab === 'payment'}
+                    className={`zc-account-tab ${accountTab === 'payment' ? 'zc-account-tab--active' : ''}`}
+                    onClick={() => setAccountTab('payment')}
+                  >
+                    <CreditCard size={15} />
+                    <span>Payment Method</span>
+                  </button>
+                </div>
 
-                {!supabaseConfigured ? (
-                  <div className="zc-account-empty">
-                    <ShieldCheck size={28} strokeWidth={1.5} style={{ color: 'var(--zc-primary)' }} />
-                    <h3>You are signed in</h3>
-                    <p>Order history is available once store database sync is active.</p>
-                  </div>
-                ) : ordersLoading && orders.length === 0 ? (
-                  <p className="zc-track-note" style={{ padding: '24px 0' }}>
-                    Loading your orders...
-                  </p>
-                ) : orders.length === 0 ? (
-                  <div className="zc-account-empty">
-                    <Package size={28} strokeWidth={1.5} style={{ color: 'var(--zc-primary)' }} />
-                    <h3>No orders linked to this account yet</h3>
-                    <p>
-                      Orders placed while signed in appear here automatically. If you checked out as
-                      a guest, use Track an Order on the right.
-                    </p>
-                    <button type="button" className="zc-btn zc-btn--sm" onClick={onNavigateShop}>
-                      Browse Collection
-                    </button>
-                  </div>
-                ) : (
-                  <div className="zc-order-list">
-                    {orders.map((order) => (
-                      <article key={order.id} className="zc-order-row">
-                        <div className="zc-order-row__media">
-                          {order.previewImage ? (
-                            <img
-                              src={order.previewImage}
-                              alt={order.previewTitle}
-                              referrerPolicy="no-referrer"
-                              className="zc-order-row__img"
-                            />
-                          ) : (
-                            <div className="zc-track-item__fallback" aria-hidden="true">
-                              <Package size={18} strokeWidth={1.5} />
+                {accountTab === 'orders' && (
+                  <>
+                    <div className="zc-account-panel-head">
+                      <div>
+                        <h2 className="zc-heading" style={{ fontSize: '1.45rem' }}>
+                          Order History
+                        </h2>
+                        <p className="zc-track-note">
+                          Live updates, tracking details, and one-tap reordering.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--secondary zc-btn--sm"
+                        disabled={ordersLoading}
+                        onClick={() => void loadCustomerOrders()}
+                      >
+                        <RefreshCw size={14} className={ordersLoading ? 'zc-spin' : undefined} />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
+
+                    {repeatNotice && (
+                      <div className="zc-alert zc-alert--info" role="status">
+                        {repeatNotice}
+                      </div>
+                    )}
+                    {ordersError && (
+                      <div className="zc-alert zc-alert--error" role="alert">
+                        {ordersError}
+                      </div>
+                    )}
+
+                    {ordersLoading && orders.length === 0 ? (
+                      <p className="zc-track-note" style={{ padding: '24px 0' }}>
+                        Loading your orders...
+                      </p>
+                    ) : orders.length === 0 ? (
+                      <div className="zc-account-empty">
+                        <div className="zc-account-empty__icon" aria-hidden="true">
+                          <ShoppingBag size={26} strokeWidth={1.6} />
+                        </div>
+                        <h3>No orders yet</h3>
+                        <p>
+                          Explore handcrafted apparel &amp; totes—your orders and live tracking
+                          updates will appear here automatically.
+                        </p>
+                        <button type="button" className="zc-btn" onClick={onNavigateShop}>
+                          <span>Order Now</span>
+                          <ArrowRight size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="zc-order-list">
+                        {orders.map((order) => (
+                          <article key={order.id} className="zc-order-row">
+                            <div className="zc-order-row__media">
+                              {order.previewImage ? (
+                                <img
+                                  src={order.previewImage}
+                                  alt={order.previewTitle}
+                                  referrerPolicy="no-referrer"
+                                  className="zc-order-row__img"
+                                />
+                              ) : (
+                                <div className="zc-track-item__fallback" aria-hidden="true">
+                                  <Package size={18} strokeWidth={1.5} />
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <div className="zc-order-row__info">
-                          <div className="zc-order-row__num zc-tabular">{order.orderNumber}</div>
-                          <div className="zc-order-row__meta">
-                            <span>{order.orderStatus}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{formatDate(order.createdAt)}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {order.itemCount} {order.itemCount === 1 ? 'item' : 'items'}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="zc-tabular">{formatUsd(order.totalAmount)}</span>
-                          </div>
-                          <div className="zc-order-row__sub">
-                            {order.destinationCity}, {order.destinationState}
-                            {order.trackingNumber ? ` · Tracking ${order.trackingNumber}` : ''}
-                          </div>
-                        </div>
-                        <div className="zc-order-row__actions">
-                          {onRepeatOrder && order.items && order.items.length > 0 && (
-                            <button
-                              type="button"
-                              className="zc-btn zc-btn--outline zc-btn--sm"
-                              onClick={() => handleRepeatClick(order)}
-                            >
-                              <RotateCw size={13} />
-                              <span>Buy Again</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="zc-btn zc-btn--secondary zc-btn--sm"
-                            onClick={() => void handleOpenOwnerTracking(order.orderNumber)}
-                          >
-                            <span>Track Order</span>
-                            <ArrowRight size={14} />
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
+                            <div className="zc-order-row__info">
+                              <div className="zc-order-row__num zc-tabular">{order.orderNumber}</div>
+                              <div className="zc-order-row__meta">
+                                <span>{order.orderStatus}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatDate(order.createdAt)}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {order.itemCount} {order.itemCount === 1 ? 'item' : 'items'}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="zc-tabular">{formatUsd(order.totalAmount)}</span>
+                              </div>
+                              <div className="zc-order-row__sub">
+                                {order.destinationCity}, {order.destinationState}
+                                {order.trackingNumber ? ` · Tracking ${order.trackingNumber}` : ''}
+                              </div>
+                            </div>
+                            <div className="zc-order-row__actions">
+                              {onRepeatOrder && order.items && order.items.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="zc-btn zc-btn--outline zc-btn--sm"
+                                  onClick={() => handleRepeatClick(order)}
+                                >
+                                  <RotateCw size={13} />
+                                  <span>Buy Again</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="zc-btn zc-btn--secondary zc-btn--sm"
+                                onClick={() => void handleOpenOwnerTracking(order.orderNumber)}
+                              >
+                                <span>Track Order</span>
+                                <ArrowRight size={14} />
+                              </button>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </>
                 )}
 
-                {/* Saved US Shipping Addresses */}
-                {supabaseConfigured && (
-                  <div className="zc-account-addresses">
+                {accountTab === 'addresses' && (
+                  <div>
                     <div className="zc-account-addresses__head">
                       <div>
-                        <h3 className="zc-heading" style={{ fontSize: '1.25rem' }}>
+                        <h2 className="zc-heading" style={{ fontSize: '1.45rem' }}>
                           Saved US Shipping Addresses
-                        </h3>
+                        </h2>
                         <p className="zc-track-note">
                           One-tap autofill during US checkout.
                         </p>
@@ -837,7 +1003,7 @@ export function CustomerAccountView({
                                 inputMode="numeric"
                                 required
                                 maxLength={10}
-                                className="zc-input"
+                                className="zc-input zc-tabular"
                                 placeholder="11201"
                                 value={addrZip}
                                 onChange={(e) => setAddrZip(e.target.value)}
@@ -924,10 +1090,122 @@ export function CustomerAccountView({
                     )}
                   </div>
                 )}
+
+                {accountTab === 'payment' && (
+                  <form onSubmit={(e) => void handleSavePreferredPayment(e)}>
+                    <div className="zc-account-panel-head" style={{ marginBottom: 12 }}>
+                      <div>
+                        <h2 className="zc-heading" style={{ fontSize: '1.45rem' }}>
+                          Checkout Payment Method
+                        </h2>
+                        <p className="zc-track-note">
+                          Choose your default payment method—automatically selected at checkout.
+                        </p>
+                      </div>
+                    </div>
+
+                    {paymentMsg && (
+                      <div className="zc-alert zc-alert--ok" role="status">
+                        {paymentMsg}
+                      </div>
+                    )}
+
+                    <div className="zc-payment-options">
+                      <label
+                        className={`zc-pay-option ${preferredPayment === 'paypal' ? 'zc-pay-option--active' : ''}`}
+                      >
+                        <input
+                          type="radio"
+                          name="preferredPaymentMethod"
+                          value="paypal"
+                          checked={preferredPayment === 'paypal'}
+                          onChange={() => {
+                            setPreferredPayment('paypal');
+                            setPaymentMsg(null);
+                          }}
+                        />
+                        <Wallet size={19} style={{ color: 'var(--zc-primary)' }} />
+                        <div>
+                          <strong>PayPal</strong>
+                          <span className="zc-pay-meta">
+                            {paymentProviders?.paypal.configured
+                              ? `Ready (${paymentProviders.paypal.mode.toUpperCase()} mode)`
+                              : 'PayPal Balance, Debit, or Credit Card'}
+                          </span>
+                        </div>
+                      </label>
+
+                      <label
+                        className={`zc-pay-option ${preferredPayment === 'stripe' ? 'zc-pay-option--active' : ''}`}
+                      >
+                        <input
+                          type="radio"
+                          name="preferredPaymentMethod"
+                          value="stripe"
+                          checked={preferredPayment === 'stripe'}
+                          onChange={() => {
+                            setPreferredPayment('stripe');
+                            setPaymentMsg(null);
+                          }}
+                        />
+                        <CreditCard size={19} style={{ color: 'var(--zc-primary)' }} />
+                        <div>
+                          <strong>Credit / Debit Card (Stripe)</strong>
+                          <span className="zc-pay-meta">
+                            {paymentProviders?.stripe.configured
+                              ? 'Secure hosted card checkout'
+                              : 'Visa, Mastercard, AMEX, Discover'}
+                          </span>
+                        </div>
+                      </label>
+
+                      <label
+                        className={`zc-pay-option ${preferredPayment === 'payoneer' ? 'zc-pay-option--active' : ''}`}
+                      >
+                        <input
+                          type="radio"
+                          name="preferredPaymentMethod"
+                          value="payoneer"
+                          checked={preferredPayment === 'payoneer'}
+                          onChange={() => {
+                            setPreferredPayment('payoneer');
+                            setPaymentMsg(null);
+                          }}
+                        />
+                        <ShieldCheck size={19} style={{ color: 'var(--zc-primary)' }} />
+                        <div>
+                          <strong>Payoneer Checkout</strong>
+                          <span className="zc-pay-meta">
+                            {paymentProviders?.payoneer.configured
+                              ? `Ready (${paymentProviders.payoneer.mode.toUpperCase()} mode)`
+                              : 'Encrypted US hosted checkout'}
+                          </span>
+                        </div>
+                      </label>
+                    </div>
+
+                    <div style={{ marginTop: 18 }}>
+                      <PaymentMethodsStrip
+                        label="Protected US Checkout · USD ($)"
+                        align="left"
+                        showLock
+                      />
+                    </div>
+
+                    <div style={{ marginTop: 18, display: 'flex', justifyContent: 'flex-start' }}>
+                      <button type="submit" className="zc-btn zc-btn--sm" disabled={paymentSaving}>
+                        {paymentSaving ? 'Saving Preference...' : 'Save Payment Method'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </>
             ) : !magicLinkSent ? (
               <div className="zc-simple-auth">
-                <h1 className="zc-heading zc-simple-auth__title">Sign In</h1>
+                <div className="zc-simple-auth__head">
+                  <p className="zc-eyebrow">Zebra Creation</p>
+                  <h1 className="zc-heading zc-simple-auth__title">Sign In</h1>
+                </div>
 
                 {authError && (
                   <div className="zc-alert zc-alert--error" role="alert">
@@ -943,7 +1221,7 @@ export function CustomerAccountView({
                 <form onSubmit={(e) => void handleSendMagicLink(e)} className="zc-account-form">
                   <div className="zc-field">
                     <label htmlFor="zc-cust-email" className="zc-label">
-                      Email
+                      Email Address
                     </label>
                     <input
                       id="zc-cust-email"
@@ -968,7 +1246,7 @@ export function CustomerAccountView({
                         ? 'Sending Link...'
                         : recoveryCooldownSeconds > 0
                           ? `Wait ${recoveryCooldownSeconds}s`
-                          : 'Send Magic Link'}
+                          : 'Continue with Email'}
                     </span>
                   </button>
                 </form>
@@ -1022,10 +1300,11 @@ export function CustomerAccountView({
                     <Mail size={28} style={{ color: 'var(--zc-primary)' }} />
                   </div>
                   <h1 className="zc-heading zc-simple-auth__title" style={{ marginTop: 14 }}>
-                    Check your email
+                    Check your inbox
                   </h1>
                   <p className="zc-track-note" style={{ maxWidth: 360, margin: '8px auto 0' }}>
-                    We sent a secure magic sign-in link to <strong>{authEmail}</strong>. Click the link in your inbox to sign in automatically.
+                    We sent a one-tap sign-in link to your email address. Open it on any device to
+                    enter your account.
                   </p>
                 </div>
 
@@ -1053,7 +1332,7 @@ export function CustomerAccountView({
                         ? 'Resending...'
                         : recoveryCooldownSeconds > 0
                           ? `Resend link in ${recoveryCooldownSeconds}s`
-                          : 'Resend magic link'}
+                          : 'Resend sign-in link'}
                     </span>
                   </button>
 
@@ -1108,7 +1387,7 @@ export function CustomerAccountView({
             {lookupMode === 'id-only' ? (
               <>
                 <p className="zc-track-note" style={{ marginBottom: 16 }}>
-                  Enter only your Tracking ID or Order Number for instant live progress — no email
+                  Enter your Tracking ID or Order Number for instant live progress — no email
                   required.
                 </p>
 
@@ -1128,7 +1407,7 @@ export function CustomerAccountView({
                       type="text"
                       required
                       className="zc-input zc-tabular"
-                      placeholder="Tracking ID or ZC-26-..."
+                      placeholder="Tracking ID or ZC-26..."
                       value={quickTrackInput}
                       onChange={(e) => setQuickTrackInput(e.target.value.toUpperCase())}
                     />
@@ -1151,9 +1430,7 @@ export function CustomerAccountView({
                         {quickTrackResult.orderStatus}
                       </span>
                     </div>
-                    <p className="zc-quick-track-card__meta">
-                      {quickTrackResult.estimatedWindow}
-                    </p>
+                    <p className="zc-quick-track-card__meta">{quickTrackResult.estimatedWindow}</p>
                     <p className="zc-quick-track-card__meta zc-tabular">
                       Destination: {quickTrackResult.destination.city},{' '}
                       {quickTrackResult.destination.state}, US · {quickTrackResult.itemCount}{' '}
@@ -1224,7 +1501,7 @@ export function CustomerAccountView({
                       id="zc-track-order-email"
                       type="email"
                       required
-                      autoComplete="email"
+                      autoComplete="off"
                       className="zc-input"
                       placeholder="you@example.com"
                       value={lookupEmail}

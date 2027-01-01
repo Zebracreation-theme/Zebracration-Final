@@ -11,7 +11,7 @@ import {
   ShoppingBag,
   Wallet,
 } from 'lucide-react';
-import { customerApi, storefrontApi } from '../lib/api';
+import { customerApi, getSavedPreferredPaymentMethod, storefrontApi } from '../lib/api';
 import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
 import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type {
@@ -60,13 +60,15 @@ export function CheckoutView({
 }: CheckoutViewProps) {
   const [fullName, setFullName] = useState(customerUser?.fullName ?? '');
   const [email, setEmail] = useState(customerUser?.email ?? '');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(customerUser?.phone ?? '');
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('');
   const [stateCode, setStateCode] = useState('NY');
   const [zip, setZip] = useState('');
   const [notes, setNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('paypal');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    () => customerUser?.preferredPaymentMethod ?? getSavedPreferredPaymentMethod() ?? 'paypal',
+  );
 
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
@@ -107,6 +109,10 @@ export function CheckoutView({
   useEffect(() => {
     if (customerUser?.email && !email) setEmail(customerUser.email);
     if (customerUser?.fullName && !fullName) setFullName(customerUser.fullName);
+    if (customerUser?.phone && !phone) setPhone(customerUser.phone);
+    if (customerUser?.preferredPaymentMethod) {
+      setPaymentMethod(customerUser.preferredPaymentMethod);
+    }
     if (!customerUser) {
       setSavedAddresses([]);
       setSelectedAddressId(null);

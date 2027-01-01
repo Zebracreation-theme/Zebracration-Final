@@ -63,6 +63,7 @@ import type {
   AppView,
   CartItem,
   CategoryRecord,
+  CheckoutQuote,
   CollectionMeta,
   CustomerOrderItemSummary,
   CustomerUser,
@@ -284,6 +285,9 @@ export function App() {
   const [authCallbackMessage, setAuthCallbackMessage] = useState<string | null>(null);
   const [trackPrefillOrderNumber, setTrackPrefillOrderNumber] = useState('');
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(100);
+  const [paymentProviders, setPaymentProviders] = useState<CheckoutQuote['paymentProviders'] | null>(
+    null,
+  );
   const [confirmState, setConfirmState] = useState<{
     status: 'idle' | 'verifying' | 'paid' | 'error';
     message: string | null;
@@ -342,6 +346,9 @@ export function App() {
       if (data.currentSeason) setCurrentSeason(data.currentSeason);
       if (data.settings?.freeShippingThreshold > 0) {
         setFreeShippingThreshold(Number(data.settings.freeShippingThreshold));
+      }
+      if (data.paymentProviders) {
+        setPaymentProviders(data.paymentProviders);
       }
     } catch (err) {
       const message =
@@ -2174,6 +2181,7 @@ export function App() {
               onClearAuthCallbackMessage={() => setAuthCallbackMessage(null)}
               customerUser={customerUser}
               onCustomerAuthChange={setCustomerUser}
+              paymentProviders={paymentProviders}
               onNavigateContact={() => navigate({ name: 'contact' })}
               onNavigateShop={() => navigate({ name: 'collection', handle: 'all' })}
               onNavigateTrack={(id) => navigate({ name: 'track', trackingId: id })}

@@ -121,3 +121,88 @@ test('review photo and customer address migration preserves strict RLS ownership
   assert.match(sql, /auth\.uid\(\) = user_id/i);
   assert.match(sql, /public\.is_admin\(\)/i);
 });
+
+test('customerApi.updateProfile persists fullName, phone, and preferredPaymentMethod directly via Supabase', async () => {
+  const { customerApi } = await import('../src/lib/api.ts');
+  const { supabaseBrowser } = await import('../src/lib/supabaseBrowser.ts');
+  const auth = supabaseBrowser.auth as any;
+  const originalUpdateUser = auth.updateUser;
+  const originalFetch = globalThis.fetch;
+
+  let updatedMetadata: Record<string, unknown> = {};
+  auth.updateUser = async ({ data }: { data: Record<string, unknown> }) => {
+    updatedMetadata = data;
+    return {
+      data: {
+        user: {
+          id: 'usr-99',
+          email: 'hidden@example.com',
+          email_confirmed_at: '2026-12-31T00:00:00.000Z',
+          user_metadata: {
+            full_name: data.full_name,
+            phone: data.phone,
+            preferred_payment_method: data.preferred_payment_method,
+          },
+        },
+      },
+      error: null,
+    };
+  };
+
+  globalThis.fetch = (async () =>
+    new Response('Method Not Allowed', { status: 405 })) as typeof fetch;
+
+  try {
+    const res = await customerApi.updateProfile({
+      fullName: 'Maya Lin',
+      phone: '555-0192',
+      preferredPaymentMethod: 'stripe',
+    });
+    assert.equal(updatedMetadata.full_name, 'Maya Lin');
+    assert.equal(updatedMetadata.phone, '555-0192');
+    assert.equal(updatedMetadata.preferred_payment_method, 'stripe');
+    assert.equal(res.user.fullName, 'Maya Lin');
+    assert.equal(res.user.phone, '555-0192');
+    assert.equal(res.user.preferredPaymentMethod, 'stripe');
+  } finally {
+    auth.updateUser = originalUpdateUser;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('storefrontApi.trackById handles static-host 405 without exposing developer 405 messages', async () => {
+  const { storefrontApi } = await import('../src/lib/api.ts');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/api/orders/track-by-id')) {
+      return new Response('Method Not Allowed', { status: 405 });
+    }
+    return new Response(JSON.stringify({ error: 'Order not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(storefrontApi.trackById('ZC-999999'), (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.doesNotMatch(err.message, /405/);
+      assert.doesNotMatch(err.message, /static preview/i);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('CustomerAccountView protects member email privacy and exposes Edit Profile, Payment Method, and Order Now CTA', async () => {
+  const viewPath = path.resolve(process.cwd(), 'src/components/CustomerAccountView.tsx');
+  const source = await fs.readFile(viewPath, 'utf8');
+  assert.doesNotMatch(source, /customerUser\.email\b/);
+  assert.match(source, /Order Now/);
+  assert.match(source, /Edit Profile/);
+  assert.match(source, /Payment Method/);
+});
+
