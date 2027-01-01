@@ -195,12 +195,43 @@ async function startServer() {
     standardHeaders: true,
     legacyHeaders: false,
   });
-  const authLimiter = rateLimit({
+  // Keep login traffic isolated by purpose. The previous shared 25/15m bucket
+  // caused customer retries, admin retries, callbacks and signup requests to
+  // block one another on shared IPs (e.g. office/mobile carrier/NAT).
+  const customerAuthLimiter = rateLimit({
     windowMs: 15 * 60_000,
-    max: 25,
+    max: 120,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { error: 'Too many authentication attempts. Please try again shortly.' },
+    message: { error: 'Too many account requests from this network. Please pause briefly and try again.' },
+  });
+  const customerEmailSendLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    max: 8,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many verification or recovery emails requested from this network. Please try again later.' },
+  });
+  const customerVerifyLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many verification attempts. Please pause briefly and try again.' },
+  });
+  const adminLoginLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many admin password attempts. Please wait 15 minutes before trying again.' },
+  });
+  const adminSetupLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many admin setup attempts. Please try again later.' },
   });
   const checkoutLimiter = rateLimit({
     windowMs: 60_000,
@@ -1684,7 +1715,7 @@ async function startServer() {
 
   // ---------------- Customer Supabase Email Auth & Own Orders ----------------
 
-  app.post('/api/auth/customer/signup', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/signup', customerAuthLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
         error:
@@ -1747,7 +1778,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/login', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/login', customerAuthLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
         error:
@@ -1804,7 +1835,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/google', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/google', customerAuthLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
         error: 'Google sign-in is not available right now. Please try again shortly.',
@@ -1836,7 +1867,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/magic-link', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/magic-link', customerEmailSendLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
         error:
@@ -1885,7 +1916,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/verify-otp', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/verify-otp', customerVerifyLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
       return;
@@ -1928,7 +1959,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/callback', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/callback', customerVerifyLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
       return;
@@ -1999,7 +2030,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/forgot-password', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/forgot-password', customerEmailSendLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({
         error:
@@ -2040,7 +2071,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/resend-verification', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/resend-verification', customerEmailSendLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
       return;
@@ -2080,7 +2111,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/customer/update-password', authLimiter, async (req, res) => {
+  app.post('/api/auth/customer/update-password', customerAuthLimiter, async (req, res) => {
     if (!isSupabaseAuthConfigured()) {
       res.status(503).json({ error: 'Supabase Email Auth is not yet configured.' });
       return;
@@ -2739,7 +2770,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/setup-admin', authLimiter, async (req, res) => {
+  app.post('/api/auth/setup-admin', adminSetupLimiter, async (req, res) => {
     if (isSupabaseConfigured() || isSupabaseAuthConfigured()) {
       res.status(403).json({
         error: 'Admin accounts are managed through Supabase Auth and the authorized administrator allowlist.',
@@ -2790,7 +2821,7 @@ async function startServer() {
     res.status(201).json({ token, admin: { email: admin.email, name: admin.full_name } });
   });
 
-  app.post('/api/auth/login', authLimiter, async (req, res) => {
+  app.post('/api/auth/login', adminLoginLimiter, async (req, res) => {
     const schema = z.object({
       email: z.string().trim().email().max(180),
       password: z.string().min(1).max(120),
