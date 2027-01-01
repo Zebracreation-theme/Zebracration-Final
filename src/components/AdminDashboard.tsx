@@ -701,7 +701,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
     const localSlugConflict = candidateSlug
       ? products.find((p) => p.handle === candidateSlug && p.id !== editingProductId)
       : undefined;
-    if (localSlugConflict || (preflightReport && !preflightReport.checks.slugUnique)) {
+    const currentSlugConflict =
+      preflightReport?.slug === candidateSlug && !preflightReport.checks.slugUnique;
+    if (localSlugConflict || currentSlugConflict) {
       flash(
         'error',
         `URL slug "/products/${candidateSlug}" conflicts with "${localSlugConflict?.title || preflightReport?.conflictingSlugProductTitle || 'another product'}". Apply the suggested unique slug in the SEO preflight panel before saving.`,
@@ -800,7 +802,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               : '';
           flash(
             'ok',
-            `Published & immediately index/crawl ready at /products/${saved.slug} (${sitemapDetail}${pingDetail}).`,
+            `Published & crawl-ready at /products/${saved.slug} (${sitemapDetail}${pingDetail}). Google controls crawl and indexing timing, so inclusion in search results is not immediate or guaranteed.`,
           );
         } else if (saved.status === 'published' && saved.crawlReadiness.blockingReasons.length > 0) {
           flash('error', `Saved, but indexing is blocked: ${saved.crawlReadiness.blockingReasons[0]}`);
@@ -833,7 +835,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         } else if (next === 'published') {
           flash(
             'ok',
-            `"${p.title}" is live, in /sitemap.xml, and immediately index & crawl ready!`,
+            `"${p.title}" is live, in /sitemap.xml, and crawl-ready. Google controls crawl and indexing timing, so inclusion in search results is not immediate or guaranteed.`,
           );
         } else {
           flash('ok', `"${p.title}" moved to draft (noindex).`);
