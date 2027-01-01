@@ -773,60 +773,22 @@ test('evaluateSupabaseAdminAccess enforces verified email, authorized admin emai
 
 
 
-test('customer and admin authentication rate limits are isolated and high-volume friendly', async () => {
-  const { default: rateLimit } = await import('express-rate-limit');
-  const { EventEmitter } = await import('node:events');
-  const makeLimiter = (max: number, windowMs: number) =>
-    rateLimit({
-      windowMs,
-      max,
-      standardHeaders: true,
-      legacyHeaders: false,
-      keyGenerator: (req) => String(req.ip || 'test-ip'),
-      handler: (_req, res) => res.status(429).end(),
-      validate: { trustProxy: false, keyGeneratorIpFallback: false },
-    });
+test('customer and admin authentication use separate, appropriately sized retry windows', () => {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(source, /const customerAuthLimiter = rateLimit\(\{[\s\S]*?max:\s*120/);
+  assert.match(source, /const customerEmailSendLimiter = rateLimit\(\{[\s\S]*?max:\s*8/);
+  assert.match(source, /const customerVerifyLimiter = rateLimit\(\{[\s\S]*?max:\s*120/);
+  assert.match(source, /const adminLoginLimiter = rateLimit\(\{[\s\S]*?max:\s*30/);
+  assert.match(source, /const adminSetupLimiter = rateLimit\(\{[\s\S]*?max:\s*5/);
 
-  const customerAuth = makeLimiter(120, 15 * 60_000);
-  const adminAuth = makeLimiter(30, 15 * 60_000);
-  const emailSend = makeLimiter(8, 60 * 60_000);
+  assert.match(source, /\/api\/auth\/customer\/login', customerAuthLimiter/);
+  assert.match(source, /\/api\/auth\/customer\/forgot-password', customerEmailSendLimiter/);
+  assert.match(source, /\/api\/auth\/customer\/verify-otp', customerVerifyLimiter/);
+  assert.match(source, /\/api\/auth\/login', adminLoginLimiter/);
 
-  const call = (limiter: ReturnType<typeof makeLimiter>, ip = '192.0.2.10') =>
-    new Promise<number>((resolve) => {
-      const req = Object.assign(new EventEmitter(), {
-        headers: {},
-        method: 'POST',
-        url: '/test',
-        ip,
-        app: { get: () => false },
-      });
-      const res = {
-        statusCode: 200,
-        headers: {} as Record<string, string>,
-        setHeader(name: string, value: string) { this.headers[name] = value; },
-        getHeader(name: string) { return this.headers[name]; },
-        end() { resolve(this.statusCode); },
-        status(code: number) { this.statusCode = code; return this; },
-      };
-      limiter(req as any, res as any, () => resolve(res.statusCode));
-    });
-
-  try {
-    for (let i = 0; i < 40; i++) {
-      assert.equal(await call(adminAuth), 200);
-    }
-    for (let i = 0; i < 100; i++) {
-      assert.equal(await call(customerAuth), 200);
-    }
-    for (let i = 0; i < 8; i++) {
-      assert.equal(await call(emailSend), 200);
-    }
-    assert.equal(await call(adminAuth), 429);
-    assert.equal(await call(customerAuth), 200);
-    assert.equal(await call(emailSend), 429);
-  } finally {
-    customerAuth.resetKey('192.0.2.10');
-    adminAuth.resetKey('192.0.2.10');
-    emailSend.resetKey('192.0.2.10');
-  }
+  // The retired shared limiter must not reappear and couple customer/admin retries.
+  assert.doesNotMatch(source, /const authLimiter = rateLimit/);
+  assert.doesNotMatch(source, /\/api\/auth\/customer\/login', authLimiter/);
+  assert.doesNotMatch(source, /\/api\/auth\/login', authLimiter/);
 });
