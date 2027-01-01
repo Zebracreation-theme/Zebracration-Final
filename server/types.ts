@@ -169,6 +169,23 @@ export interface DbOrder {
   order_status: 'Pending' | 'Paid' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
   payment_reference_id: string | null;
   tracking_number: string | null;
+  tracking_carrier?: string | null;
+  tracking_status?: string | null;
+  tracking_status_detail?: string | null;
+  tracking_events?: Array<{
+    id: string;
+    status: string;
+    statusLabel: string;
+    rawStatus: string;
+    description: string;
+    location: string | null;
+    timestamp: string;
+  }> | null;
+  tracking_estimated_delivery?: string | null;
+  tracking_last_synced_at?: string | null;
+  tracking_source?: string | null;
+  tracking_provider_id?: string | null;
+  tracking_last_error?: string | null;
   notes: string;
   created_at: string;
   updated_at: string;

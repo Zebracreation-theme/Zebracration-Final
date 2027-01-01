@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { PackageSearch, ArrowRight } from 'lucide-react';
+import { isValidTrackingNumber, normalizeTrackingNumberInput } from '../../shared/tracking';
 import { storefrontApi } from '../lib/api';
 import { PaymentMethodsStrip } from './PaymentMethodsStrip';
 import type { AppView } from '../types/store';
@@ -12,6 +13,26 @@ interface FooterProps {
 export function Footer({ onNavigate }: FooterProps) {
   const [email, setEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
+  const [trackingIdInput, setTrackingIdInput] = useState('');
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+  const [trackingNavigating, setTrackingNavigating] = useState(false);
+
+  const handleTrackSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = normalizeTrackingNumberInput(trackingIdInput);
+    if (!clean) {
+      setTrackingError('Please enter your Tracking ID.');
+      return;
+    }
+    if (!isValidTrackingNumber(clean)) {
+      setTrackingError('Enter a valid Tracking ID (6–80 letters, numbers, or hyphens).');
+      return;
+    }
+    setTrackingError(null);
+    setTrackingNavigating(true);
+    onNavigate({ name: 'track', trackingId: clean });
+    window.setTimeout(() => setTrackingNavigating(false), 300);
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -125,20 +146,54 @@ export function Footer({ onNavigate }: FooterProps) {
         </div>
 
         <div className="zc-footer__utility">
-          <button
-            type="button"
-            className="zc-footer__track"
-            onClick={() => onNavigate({ name: 'track' })}
-          >
-            <span className="zc-footer__track-icon" aria-hidden="true">
-              <PackageSearch size={19} strokeWidth={1.75} />
-            </span>
-            <span className="zc-footer__track-copy">
-              <strong>Track Your Order</strong>
-              <span>Live US carrier updates &amp; fulfillment status</span>
-            </span>
-            <ArrowRight size={16} className="zc-footer__track-arrow" aria-hidden="true" />
-          </button>
+          <div className="zc-footer__track-panel">
+            <div className="zc-footer__track-head">
+              <span className="zc-footer__track-icon" aria-hidden="true">
+                <PackageSearch size={19} strokeWidth={1.75} />
+              </span>
+              <span className="zc-footer__track-copy">
+                <strong>Track Your Order</strong>
+                <span>Enter your Tracking ID for shipment status &amp; updates</span>
+              </span>
+            </div>
+            <form
+              className="zc-footer__track-form"
+              onSubmit={handleTrackSubmit}
+              noValidate
+            >
+              <label htmlFor="footer-tracking-id-input" className="zc-sr-only">
+                Tracking ID
+              </label>
+              <input
+                id="footer-tracking-id-input"
+                type="text"
+                className="zc-input zc-footer__track-input"
+                placeholder="Enter Tracking ID"
+                value={trackingIdInput}
+                onChange={(e) => {
+                  setTrackingIdInput(e.target.value);
+                  if (trackingError) setTrackingError(null);
+                }}
+                aria-invalid={Boolean(trackingError)}
+                aria-describedby={trackingError ? 'footer-tracking-error' : undefined}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button
+                type="submit"
+                className="zc-btn zc-btn--sm zc-footer__track-btn"
+                disabled={trackingNavigating}
+              >
+                <span>{trackingNavigating ? 'Opening...' : 'Track Order'}</span>
+                <ArrowRight size={15} aria-hidden="true" />
+              </button>
+            </form>
+            {trackingError && (
+              <p id="footer-tracking-error" className="zc-footer__track-error" role="alert">
+                {trackingError}
+              </p>
+            )}
+          </div>
 
           <PaymentMethodsStrip label="Accepted Payment Methods" align="right" compact />
         </div>

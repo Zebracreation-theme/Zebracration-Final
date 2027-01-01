@@ -1,9 +1,19 @@
 import { supabaseBrowser, getCustomerAuthRedirectUrl } from './supabaseBrowser';
+import {
+  TRACKING_NO_SCANS_MESSAGE,
+  TRACKING_PENDING_ASSIGNMENT_MESSAGE,
+  TRACKING_UNAVAILABLE_MESSAGE,
+  buildCarrierTrackingUrl,
+  deriveStoredTrackingStatus,
+  getCarrierLabel,
+  getTrackingStatusLabel,
+} from '../../shared/tracking';
 import type {
   AdminCustomerRecord,
   AdminOverview,
   AdminReviewRecord,
   BtsMatrixItem,
+  CarrierTrackingEvent,
   CategoryRecord,
   CheckoutQuote,
   ContactMessageRecord,
@@ -28,6 +38,7 @@ import type {
   RegionalSeasonCalendar,
   SavedAddress,
   StoreSettings,
+  TrackingProviderStatus,
 } from '../types/store';
 
 const CUSTOMER_TOKEN_KEY = 'zc_customer_session_token';
@@ -269,6 +280,14 @@ type SupabaseOrderRow = {
   payment_status: CustomerOrderSummary['paymentStatus'];
   order_status: OrderStatus;
   tracking_number: string | null;
+  tracking_carrier?: string | null;
+  tracking_status?: string | null;
+  tracking_status_detail?: string | null;
+  tracking_events?: CarrierTrackingEvent[] | null;
+  tracking_estimated_delivery?: string | null;
+  tracking_last_synced_at?: string | null;
+  tracking_source?: string | null;
+  tracking_last_error?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -289,70 +308,38 @@ type SupabaseOrderItemRow = {
   line_total: number;
 };
 
+function safeClientTrackingEvents(raw: unknown): CarrierTrackingEvent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (ev): ev is CarrierTrackingEvent =>
+        Boolean(ev) &&
+        typeof ev === 'object' &&
+        typeof (ev as CarrierTrackingEvent).description === 'string' &&
+        typeof (ev as CarrierTrackingEvent).timestamp === 'string',
+    )
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+}
+
 function buildClientTrackingFromRow(
   order: SupabaseOrderRow,
   items: SupabaseOrderItemRow[],
   includeFullAddress: boolean,
 ): OrderTrackingDetails {
-  const status = order.order_status;
-  const stageOrder: Array<'Pending' | 'Paid' | 'Processing' | 'Shipped' | 'Delivered'> = [
-    'Pending',
-    'Paid',
-    'Processing',
-    'Shipped',
-    'Delivered',
-  ];
-  const isHalted = status === 'Cancelled' || status === 'Refunded';
-  const currentIndex = isHalted ? -1 : stageOrder.indexOf(status);
-  const baseSteps: Array<{ key: 'placed' | 'paid' | 'processing' | 'shipped' | 'delivered'; label: string; description: string }> = [
-    { key: 'placed', label: 'Order Placed', description: 'We received your order details and reserved stock.' },
-    { key: 'paid', label: 'Payment Confirmed', description: 'Payment has been verified for fulfillment.' },
-    { key: 'processing', label: 'Preparing Shipment', description: 'Our team is inspecting, folding, and packing your pieces.' },
-    { key: 'shipped', label: 'Shipped', description: 'Your parcel has been handed off to the US carrier.' },
-    { key: 'delivered', label: 'Delivered', description: 'Delivered to your US shipping destination.' },
-  ];
+  const hasTracking = Boolean(order.tracking_number && order.tracking_number.trim());
+  const events = safeClientTrackingEvents(order.tracking_events);
+  const trackingStatus = hasTracking ? deriveStoredTrackingStatus(order.tracking_status) : null;
+  const trackingCarrier = order.tracking_carrier ?? null;
+  const carrierLabel = getCarrierLabel(trackingCarrier);
+  const trackingUrl = buildCarrierTrackingUrl(trackingCarrier, order.tracking_number);
 
-  const timeline: OrderTrackingDetails['timeline'] = isHalted
-    ? [
-        { ...baseSteps[0], state: 'complete', timestamp: order.created_at },
-        {
-          key: status === 'Cancelled' ? 'cancelled' : 'refunded',
-          label: status === 'Cancelled' ? 'Order Cancelled' : 'Order Refunded',
-          description:
-            status === 'Cancelled'
-              ? 'This order was cancelled before final delivery.'
-              : 'This order has been refunded to the original payment method.',
-          state: 'halted',
-          timestamp: order.updated_at,
-        },
-      ]
-    : baseSteps.map((step, idx) => ({
-        ...step,
-        state:
-          idx < currentIndex || (status === 'Delivered' && idx === currentIndex)
-            ? 'complete'
-            : idx === currentIndex
-              ? 'current'
-              : 'upcoming',
-        timestamp:
-          idx === 0
-            ? order.created_at
-            : idx <= currentIndex
-              ? order.updated_at
-              : null,
-      }));
-
-  let estimatedWindow = '5–7 business days after payment confirmation';
-  if (status === 'Paid' || status === 'Processing') {
-    estimatedWindow = 'Packing now — estimated delivery in 4–6 business days';
-  } else if (status === 'Shipped') {
-    estimatedWindow = 'In transit — typically arrives in 2–5 business days';
-  } else if (status === 'Delivered') {
-    estimatedWindow = 'Delivered';
-  } else if (status === 'Cancelled') {
-    estimatedWindow = 'Cancelled';
-  } else if (status === 'Refunded') {
-    estimatedWindow = 'Refunded';
+  let trackingMessage: string | null = null;
+  if (!hasTracking) {
+    trackingMessage = TRACKING_PENDING_ASSIGNMENT_MESSAGE;
+  } else if (events.length === 0 && order.tracking_last_error) {
+    trackingMessage = TRACKING_UNAVAILABLE_MESSAGE;
+  } else if (events.length === 0) {
+    trackingMessage = TRACKING_UNAVAILABLE_MESSAGE;
   }
 
   return {
@@ -367,8 +354,23 @@ function buildClientTrackingFromRow(
     totalAmount: Number(order.total_amount),
     currency: 'USD',
     trackingNumber: order.tracking_number,
-    carrier: inferUsCarrierClient(order.tracking_number),
-    estimatedWindow,
+    carrier:
+      hasTracking && (carrierLabel || trackingUrl)
+        ? { code: trackingCarrier ?? undefined, name: carrierLabel || 'Carrier', trackingUrl }
+        : inferUsCarrierClient(order.tracking_number),
+    trackingCarrier,
+    trackingCarrierLabel: carrierLabel,
+    trackingStatus,
+    trackingStatusLabel: trackingStatus ? getTrackingStatusLabel(trackingStatus) : null,
+    trackingStatusDetail: order.tracking_status_detail ?? null,
+    trackingEvents: events,
+    trackingLatestEvent: events[0] ?? null,
+    trackingEstimatedDelivery: order.tracking_estimated_delivery ?? null,
+    trackingLastSyncedAt: order.tracking_last_synced_at ?? null,
+    trackingSource: order.tracking_source ?? null,
+    liveTrackingAvailable: events.length > 0,
+    trackingMessage,
+    estimatedWindow: order.tracking_estimated_delivery ?? '',
     destination: includeFullAddress
       ? {
           city: order.shipping_city,
@@ -398,7 +400,7 @@ function buildClientTrackingFromRow(
       discountAmount: Number(item.discount_amount),
       lineTotal: Number(item.line_total),
     })),
-    timeline,
+    timeline: [],
     createdAt: order.created_at,
     updatedAt: order.updated_at,
     supportEmail: 'support@zebracreation.us',
@@ -584,6 +586,18 @@ export const storefrontApi = {
             paymentStatus: full.paymentStatus,
             trackingNumber: full.trackingNumber,
             carrier: full.carrier,
+            trackingCarrier: full.trackingCarrier,
+            trackingCarrierLabel: full.trackingCarrierLabel,
+            trackingStatus: full.trackingStatus,
+            trackingStatusLabel: full.trackingStatusLabel,
+            trackingStatusDetail: full.trackingStatusDetail,
+            trackingEvents: full.trackingEvents,
+            trackingLatestEvent: full.trackingLatestEvent,
+            trackingEstimatedDelivery: full.trackingEstimatedDelivery,
+            trackingLastSyncedAt: full.trackingLastSyncedAt,
+            trackingSource: full.trackingSource,
+            liveTrackingAvailable: full.liveTrackingAvailable,
+            trackingMessage: full.trackingMessage,
             estimatedWindow: full.estimatedWindow,
             destination: {
               city: ownMatch.order.shipping_city,
@@ -591,7 +605,7 @@ export const storefrontApi = {
               country: 'US',
             },
             itemCount: ownMatch.items.reduce((sum, item) => sum + Number(item.quantity), 0),
-            timeline: full.timeline,
+            timeline: [],
             createdAt: full.createdAt,
             updatedAt: full.updatedAt,
             supportEmail: full.supportEmail,
@@ -599,9 +613,7 @@ export const storefrontApi = {
           },
         };
       }
-      throw new Error(
-        'No shipment or order matched that Tracking ID yet. Double-check the ID or sign in if you ordered with an account.',
-      );
+      throw new Error(TRACKING_UNAVAILABLE_MESSAGE);
     }
   },
   uploadReviewPhoto: async (file: File): Promise<{ url: string; storage: 'supabase' | 'local' }> => {
@@ -851,6 +863,17 @@ export const customerApi = {
       return {
         orders: rows.map((order) => {
           const matchedItems = itemsList.filter((i) => i.order_id === order.id);
+          const hasTracking = Boolean(order.tracking_number && order.tracking_number.trim());
+          const events = safeClientTrackingEvents(order.tracking_events);
+          const trackingStatus = hasTracking ? deriveStoredTrackingStatus(order.tracking_status) : null;
+          const trackingCarrier = order.tracking_carrier ?? null;
+          const trackingUnavailableReason = !hasTracking
+            ? TRACKING_PENDING_ASSIGNMENT_MESSAGE
+            : events.length === 0 && order.tracking_last_error
+              ? TRACKING_UNAVAILABLE_MESSAGE
+              : events.length === 0
+                ? TRACKING_NO_SCANS_MESSAGE
+                : null;
           return {
             id: order.id,
             orderNumber: order.order_number,
@@ -861,6 +884,15 @@ export const customerApi = {
             currency: 'USD',
             itemCount: matchedItems.reduce((sum, i) => sum + Number(i.quantity), 0),
             trackingNumber: order.tracking_number,
+            trackingAvailable: hasTracking,
+            trackingCarrier,
+            trackingCarrierLabel: getCarrierLabel(trackingCarrier),
+            trackingStatus,
+            trackingStatusLabel: trackingStatus ? getTrackingStatusLabel(trackingStatus) : null,
+            trackingLatestEvent: events[0] ?? null,
+            trackingLastSyncedAt: order.tracking_last_synced_at ?? null,
+            trackingSource: order.tracking_source ?? null,
+            trackingUnavailableReason,
             destinationCity: order.shipping_city,
             destinationState: order.shipping_state,
             createdAt: order.created_at,
@@ -1050,7 +1082,9 @@ export const adminApi = {
       supabaseAuthConfigured?: boolean;
       storageMode: 'supabase' | 'local';
       envAdminConfigured: boolean;
-    }>('/api/auth/status'),
+      sessionSecretConfigured?: boolean;
+      missingSecrets?: string[];
+    }>('/api/auth/status', { cache: 'no-store' }),
   setupAdmin: (payload: { email: string; fullName: string; password: string }) =>
     apiFetch<{ token: string; admin: { email: string; name: string } }>('/api/auth/setup-admin', {
       method: 'POST',
@@ -1170,11 +1204,61 @@ export const adminApi = {
       { method: 'DELETE' },
       'admin',
     ),
-  getOrders: () => apiFetch<{ orders: OrderRecord[] }>('/api/admin/orders', {}, 'admin'),
-  updateOrder: (id: string, patch: { orderStatus?: OrderStatus; trackingNumber?: string | null; notes?: string }) =>
-    apiFetch<{ ok: boolean; orderStatus: OrderStatus; paymentStatus?: string }>(
+  getOrders: () =>
+    apiFetch<{ orders: OrderRecord[]; trackingProvider?: TrackingProviderStatus }>(
+      '/api/admin/orders',
+      { cache: 'no-store' },
+      'admin',
+    ),
+  updateOrder: (
+    id: string,
+    patch: {
+      orderStatus?: OrderStatus;
+      trackingNumber?: string | null;
+      trackingCarrier?: string | null;
+      notes?: string;
+    },
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      orderStatus: OrderStatus;
+      paymentStatus?: string;
+      trackingNumber?: string | null;
+      trackingCarrier?: string | null;
+      trackingCarrierLabel?: string | null;
+      trackingStatus?: string | null;
+      trackingStatusLabel?: string | null;
+      trackingLastSyncedAt?: string | null;
+      trackingSource?: string | null;
+      trackingError?: string | null;
+      syncStatus?: 'synced' | 'pending' | 'unavailable' | 'skipped';
+      syncMessage?: string | null;
+      migrationRequired?: boolean;
+    }>(
       `/api/admin/orders/${encodeURIComponent(id)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
+      'admin',
+    ),
+  syncOrderTracking: (id: string) =>
+    apiFetch<{
+      ok: boolean;
+      cached: boolean;
+      message?: string;
+      migrationRequired?: boolean;
+      trackingNumber?: string | null;
+      trackingCarrier?: string | null;
+      trackingCarrierLabel?: string | null;
+      trackingStatus?: string | null;
+      trackingStatusLabel?: string | null;
+      trackingStatusDetail?: string | null;
+      trackingLatestEvent?: CarrierTrackingEvent | null;
+      trackingEvents?: CarrierTrackingEvent[];
+      trackingEstimatedDelivery?: string | null;
+      trackingLastSyncedAt?: string | null;
+      trackingSource?: string | null;
+    }>(
+      `/api/admin/orders/${encodeURIComponent(id)}/tracking-sync`,
+      { method: 'POST' },
       'admin',
     ),
   getCustomers: () =>

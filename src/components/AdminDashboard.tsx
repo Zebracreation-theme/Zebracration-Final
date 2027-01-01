@@ -20,14 +20,21 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
   ShoppingBag,
   Sparkles,
   Star,
   Tag,
   Trash2,
+  Truck,
   Upload,
   Users,
 } from 'lucide-react';
+import {
+  SUPPORTED_CARRIERS,
+  isValidTrackingNumber,
+  normalizeTrackingNumberInput,
+} from '../../shared/tracking';
 import { adminApi, getAdminToken, setAdminToken, storefrontApi } from '../lib/api';
 import { formatUsd } from '../lib/usStates';
 import { AdminPromoCodesPanel } from './AdminPromoCodesPanel';
@@ -54,6 +61,7 @@ import type {
   ProductStatus,
   PromoCode,
   StoreSettings,
+  TrackingProviderStatus,
 } from '../types/store';
 
 interface AdminDashboardProps {
@@ -100,12 +108,15 @@ const ORDER_STATUSES: OrderStatus[] = [
 export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboardProps) {
   const [authReady, setAuthReady] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [envAdminConfigured, setEnvAdminConfigured] = useState(false);
+  const [missingAuthSecrets, setMissingAuthSecrets] = useState<string[]>([]);
   const [adminUser, setAdminUser] = useState<{ email: string; name: string } | null>(null);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginName, setLoginName] = useState('Store Administrator');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authStatusNotice, setAuthStatusNotice] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -214,6 +225,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   // Order tracking & notes edits
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [trackingDraft, setTrackingDraft] = useState('');
+  const [trackingCarrierDraft, setTrackingCarrierDraft] = useState('');
+  const [trackingSyncBusy, setTrackingSyncBusy] = useState(false);
+  const [trackingSaveBusy, setTrackingSaveBusy] = useState(false);
+  const [trackingFeedback, setTrackingFeedback] = useState<{ type: 'ok' | 'error' | 'warn'; text: string } | null>(null);
+  const [trackingProvider, setTrackingProvider] = useState<TrackingProviderStatus | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
 
   useEffect(() => {
@@ -222,7 +238,11 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       .getAuthStatus()
       .then((status) => {
         if (!active) return;
-        setNeedsSetup(status.needsSetup);
+        const envActive = Boolean(status.envAdminConfigured);
+        setEnvAdminConfigured(envActive);
+        setMissingAuthSecrets(Array.isArray(status.missingSecrets) ? status.missingSecrets : []);
+        // Never advertise first-run setup when environment-based admin credentials are configured
+        setNeedsSetup(envActive ? false : Boolean(status.needsSetup));
         if (getAdminToken()) {
           return adminApi
             .me()
@@ -233,13 +253,17 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               if (!active) return;
               setAdminToken(null);
               setAdminUser(null);
+              setAuthStatusNotice('Your administrator session has expired. Please sign in again.');
               if (err instanceof Error && err.message) {
                 setAuthError(err.message);
               }
             });
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!active) return;
+        setAuthError('Unable to reach the administrator authentication service. Please check your connection and try again.');
+      })
       .finally(() => {
         if (active) setAuthReady(true);
       });
@@ -281,6 +305,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
       setCustomers(cu.customers);
       setSubscribers(cu.subscribers);
       setOrders(or.orders);
+      if (or.trackingProvider) setTrackingProvider(or.trackingProvider);
       setSettings(st.settings);
       if (pubCat.btsMatrix) setBtsMatrix(pubCat.btsMatrix);
       if (pubCat.homeContent) setHomeContent(pubCat.homeContent);
@@ -290,6 +315,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
         const fresh = or.orders.find((o) => o.id === prev.id) ?? null;
         if (fresh) {
           setTrackingDraft(fresh.trackingNumber ?? '');
+          setTrackingCarrierDraft(fresh.trackingCarrier ?? '');
           setNotesDraft(fresh.notes ?? '');
         }
         return fresh;
@@ -412,22 +438,56 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (authBusy) return;
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setAuthError('Please enter a valid administrator email address.');
+      return;
+    }
+    if (!loginPassword) {
+      setAuthError('Please enter your administrator password.');
+      return;
+    }
     setAuthError(null);
+    setAuthStatusNotice(null);
     setAuthBusy(true);
     try {
-      const res = needsSetup
+      const canSetup = needsSetup && !envAdminConfigured;
+      const res = canSetup
         ? await adminApi.setupAdmin({
-            email: loginEmail.trim(),
+            email: cleanEmail,
             fullName: loginName.trim(),
             password: loginPassword,
           })
-        : await adminApi.login(loginEmail.trim(), loginPassword);
+        : await adminApi.login(cleanEmail, loginPassword);
       setAdminToken(res.token);
       setAdminUser(res.admin);
       setNeedsSetup(false);
       setLoginPassword('');
+      setShowLoginPassword(false);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? (err as { status?: number }).status
+          : undefined;
+      if (err instanceof TypeError) {
+        setAuthError('Network error. Unable to reach the authentication server. Please try again.');
+      } else if (status === 403) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Administrator access is restricted to the authorized store administrator account.',
+        );
+      } else if (status === 401) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Invalid administrator password. Please check your credentials and try again.',
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Unable to sign in right now. Please try again.');
+      }
+      setLoginPassword('');
     } finally {
       setAuthBusy(false);
     }
@@ -436,8 +496,12 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   const handleLogout = () => {
     setAdminToken(null);
     setAdminUser(null);
+    setLoginPassword('');
     setAuthError(null);
+    setAuthStatusNotice(null);
     setShowLoginPassword(false);
+    setSelectedOrder(null);
+    setTrackingFeedback(null);
   };
 
   // ---------------- Product Form Helpers ----------------
@@ -999,12 +1063,101 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   };
 
   const handleSaveTracking = async (orderId: string) => {
+    const rawTracking = trackingDraft.trim();
+    if (!rawTracking) {
+      setTrackingFeedback({ type: 'error', text: 'Please enter a Tracking ID, or click Clear Tracking to remove it.' });
+      return;
+    }
+    const cleanTracking = normalizeTrackingNumberInput(rawTracking);
+    if (!isValidTrackingNumber(cleanTracking)) {
+      setTrackingFeedback({
+        type: 'error',
+        text: 'Tracking ID must be 6–80 characters using only letters, numbers, or hyphens.',
+      });
+      return;
+    }
+    if (!trackingCarrierDraft) {
+      setTrackingFeedback({ type: 'error', text: 'Please select a shipping carrier before saving.' });
+      return;
+    }
+    setTrackingSaveBusy(true);
+    setTrackingFeedback(null);
     try {
-      await adminApi.updateOrder(orderId, { trackingNumber: trackingDraft.trim() || null });
-      flash('ok', 'Tracking number saved.');
+      const res = await adminApi.updateOrder(orderId, {
+        trackingNumber: cleanTracking,
+        trackingCarrier: trackingCarrierDraft,
+      });
+      if (res.migrationRequired) {
+        setTrackingFeedback({
+          type: 'warn',
+          text: 'Tracking number saved, but extended carrier tracking columns require applying the latest Supabase migration.',
+        });
+      } else if (res.syncStatus === 'unavailable' && res.syncMessage) {
+        setTrackingFeedback({ type: 'warn', text: res.syncMessage });
+      } else if (res.syncMessage) {
+        setTrackingFeedback({ type: 'ok', text: res.syncMessage });
+      } else {
+        setTrackingFeedback({ type: 'ok', text: 'Tracking information saved.' });
+      }
+      flash('ok', 'Tracking details saved.');
       await loadAll();
     } catch (err) {
-      flash('error', err instanceof Error ? err.message : 'Unable to save tracking number.');
+      const msg = err instanceof Error ? err.message : 'Unable to save tracking details.';
+      setTrackingFeedback({ type: 'error', text: msg });
+      flash('error', msg);
+    } finally {
+      setTrackingSaveBusy(false);
+    }
+  };
+
+  const handleClearTracking = async (orderId: string) => {
+    setTrackingSaveBusy(true);
+    setTrackingFeedback(null);
+    try {
+      await adminApi.updateOrder(orderId, {
+        trackingNumber: null,
+        trackingCarrier: null,
+      });
+      setTrackingDraft('');
+      setTrackingCarrierDraft('');
+      setTrackingFeedback({ type: 'ok', text: 'Tracking ID removed from this order.' });
+      flash('ok', 'Tracking ID removed.');
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to clear tracking ID.';
+      setTrackingFeedback({ type: 'error', text: msg });
+      flash('error', msg);
+    } finally {
+      setTrackingSaveBusy(false);
+    }
+  };
+
+  const handleSyncTracking = async (orderId: string) => {
+    setTrackingSyncBusy(true);
+    setTrackingFeedback(null);
+    try {
+      const res = await adminApi.syncOrderTracking(orderId);
+      if (res.migrationRequired) {
+        setTrackingFeedback({
+          type: 'warn',
+          text: 'Live carrier data fetched, but apply the latest Supabase migration to persist full event history.',
+        });
+      } else if (res.cached && res.message) {
+        setTrackingFeedback({ type: 'ok', text: res.message });
+      } else {
+        setTrackingFeedback({
+          type: 'ok',
+          text: res.trackingStatusLabel
+            ? `Synced with carrier — current status: ${res.trackingStatusLabel}.`
+            : 'Carrier tracking synced.',
+        });
+      }
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Live tracking sync failed.';
+      setTrackingFeedback({ type: 'error', text: msg });
+    } finally {
+      setTrackingSyncBusy(false);
     }
   };
 
@@ -1054,9 +1207,10 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
   }
 
   if (!adminUser) {
+    const showSetupForm = needsSetup && !envAdminConfigured;
     return (
-      <section className="zc-section zc-scheme-lilac" style={{ minHeight: '76vh' }}>
-        <div className="zc-container" style={{ maxWidth: 480 }}>
+      <section className="zc-section zc-scheme-lilac zc-admin-login-section">
+        <div className="zc-container zc-admin-login-wrap">
           <button
             type="button"
             className="zc-btn zc-btn--text"
@@ -1066,49 +1220,91 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
             <ArrowLeft size={16} /> Back to Storefront
           </button>
 
-          <div className="zc-card-panel">
-            <p className="zc-eyebrow">{needsSetup ? 'First-Run Admin Setup' : 'Store Administration'}</p>
-            <h1 className="zc-heading" style={{ fontSize: '2rem', marginTop: 8, marginBottom: 10 }}>
-              {needsSetup ? 'Claim Admin Account' : 'Admin Sign In'}
+          <div className="zc-card-panel zc-admin-login-card">
+            <div className="zc-admin-login-brand">
+              <span className="zc-admin-login-badge" aria-hidden="true">
+                <Shield size={20} strokeWidth={1.9} />
+              </span>
+              <div>
+                <p className="zc-eyebrow" style={{ margin: 0 }}>
+                  {showSetupForm ? 'First-Run Admin Setup' : 'Authorized Administrator Only'}
+                </p>
+                <p className="zc-admin-login-store">Zebra Creation Administration</p>
+              </div>
+            </div>
+
+            <h1 className="zc-heading" style={{ fontSize: '1.9rem', marginTop: 14, marginBottom: 8 }}>
+              {showSetupForm ? 'Initialize Admin Account' : 'Admin Sign In'}
             </h1>
-            <p style={{ color: 'var(--zc-muted)', fontSize: '0.92rem', marginBottom: 22 }}>
-              {needsSetup
-                ? 'Create the authorized administrator password to protect product publishing, inventory, discounts, and order records.'
-                : 'Sign in with the verified administrator email and password to manage Zebra Creation. All other accounts are denied access.'}
+            <p className="zc-admin-login-desc">
+              {showSetupForm
+                ? 'Set the authorized administrator password to protect catalog, inventory, and order management.'
+                : 'Restricted portal for the authorized store administrator. Customer accounts cannot sign in here.'}
             </p>
 
-            {authError && <div className="zc-alert zc-alert--error">{authError}</div>}
+            {missingAuthSecrets.length > 0 && (
+              <div className="zc-alert zc-alert--error" role="alert">
+                Required Cloudflare secret(s) missing at runtime:{' '}
+                <strong>{missingAuthSecrets.join(', ')}</strong>. Add them under Cloudflare Pages
+                Production variables before signing in.
+              </div>
+            )}
 
-            <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {needsSetup && (
+            {authStatusNotice && !authError && (
+              <div className="zc-alert zc-alert--info" role="status">
+                {authStatusNotice}
+              </div>
+            )}
+
+            {authError && (
+              <div id="adm-login-error" className="zc-alert zc-alert--error" role="alert">
+                {authError}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleAuthSubmit}
+              className="zc-admin-login-form"
+              noValidate
+              aria-describedby={authError ? 'adm-login-error' : undefined}
+            >
+              {showSetupForm && (
                 <div className="zc-field">
                   <label className="zc-label" htmlFor="adm-name">
-                    Full Name
+                    Administrator Name
                   </label>
                   <input
                     id="adm-name"
                     type="text"
                     required
+                    autoComplete="name"
                     className="zc-input"
                     value={loginName}
                     onChange={(e) => setLoginName(e.target.value)}
+                    disabled={authBusy}
                   />
                 </div>
               )}
 
               <div className="zc-field">
                 <label className="zc-label" htmlFor="adm-email">
-                  Email Address
+                  Administrator Email
                 </label>
                 <input
                   id="adm-email"
                   type="email"
                   required
-                  autoComplete="email"
+                  autoComplete="username"
+                  inputMode="email"
                   className="zc-input"
                   value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="Authorized administrator email"
+                  onChange={(e) => {
+                    setLoginEmail(e.target.value);
+                    if (authError) setAuthError(null);
+                  }}
+                  placeholder="Enter authorized administrator email"
+                  aria-invalid={Boolean(authError)}
+                  disabled={authBusy}
                 />
               </div>
 
@@ -1121,12 +1317,17 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     id="adm-pass"
                     type={showLoginPassword ? 'text' : 'password'}
                     required
-                    autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                    minLength={needsSetup ? 8 : 1}
+                    autoComplete={showSetupForm ? 'new-password' : 'current-password'}
+                    minLength={showSetupForm ? 8 : 1}
                     className="zc-input zc-pw-input"
                     value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder={needsSetup ? 'At least 8 characters' : 'Enter your password'}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
+                    placeholder={showSetupForm ? 'At least 8 characters' : 'Enter administrator password'}
+                    aria-invalid={Boolean(authError)}
+                    disabled={authBusy}
                   />
                   <button
                     type="button"
@@ -1134,6 +1335,7 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
                     aria-pressed={showLoginPassword}
                     onClick={() => setShowLoginPassword((prev) => !prev)}
+                    disabled={authBusy}
                   >
                     {showLoginPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
@@ -1141,13 +1343,22 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
               </div>
 
               <button type="submit" className="zc-btn zc-btn--full" disabled={authBusy}>
-                {authBusy
-                  ? 'Verifying...'
-                  : needsSetup
-                    ? 'Create Admin Account'
-                    : 'Sign In to Dashboard'}
+                {authBusy ? (
+                  <>
+                    <RefreshCw size={15} className="zc-spin" aria-hidden="true" />
+                    <span>Signing in...</span>
+                  </>
+                ) : showSetupForm ? (
+                  'Create Admin Account'
+                ) : (
+                  'Sign In to Admin Dashboard'
+                )}
               </button>
             </form>
+
+            <p className="zc-admin-login-footnote">
+              Protected session · Admin tokens stay in memory only and expire after 12 hours.
+            </p>
           </div>
         </div>
       </section>
@@ -2801,6 +3012,8 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                           onClick={() => {
                             setSelectedOrder(o);
                             setTrackingDraft(o.trackingNumber ?? '');
+                            setTrackingCarrierDraft(o.trackingCarrier ?? '');
+                            setTrackingFeedback(null);
                             setNotesDraft(o.notes ?? '');
                           }}
                         >
@@ -2846,8 +3059,9 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                     )}
                   </div>
                   <div className="zc-field">
-                    <label className="zc-label">Update Order Status</label>
+                    <label className="zc-label" htmlFor="adm-order-status">Update Order Status</label>
                     <select
+                      id="adm-order-status"
                       className="zc-input"
                       value={selectedOrder.orderStatus}
                       onChange={(e) => handleUpdateOrderStatus(selectedOrder.id, e.target.value as OrderStatus)}
@@ -2855,16 +3069,141 @@ export function AdminDashboard({ onBackToStore, onCatalogChanged }: AdminDashboa
                       {ORDER_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      className="zc-input"
-                      placeholder="Tracking number (USPS / UPS / FedEx)"
-                      value={trackingDraft}
-                      onChange={(e) => setTrackingDraft(e.target.value)}
-                    />
-                    <button type="button" className="zc-btn zc-btn--secondary zc-btn--sm" onClick={() => handleSaveTracking(selectedOrder.id)}>
-                      Save
-                    </button>
+
+                  {/* Shipment Tracking Management */}
+                  <div className="zc-admin-tracking-box">
+                    <div className="zc-admin-tracking-box__head">
+                      <strong>
+                        <Truck size={15} aria-hidden="true" />
+                        <span>Shipment Tracking</span>
+                      </strong>
+                      {selectedOrder.trackingStatusLabel && (
+                        <span className="zc-status-pill">{selectedOrder.trackingStatusLabel}</span>
+                      )}
+                    </div>
+
+                    {trackingProvider && !trackingProvider.configured && (
+                      <div className="zc-alert zc-alert--error" role="status" style={{ marginBottom: 0 }}>
+                        Live tracking sync is inactive: missing{' '}
+                        <strong>{trackingProvider.missingSecrets.join(', ') || 'EASYPOST_API_KEY'}</strong>{' '}
+                        in server environment secrets. Tracking IDs can still be saved.
+                      </div>
+                    )}
+
+                    {selectedOrder.trackingNumber && (
+                      <div className="zc-admin-tracking-summary">
+                        <div>
+                          <strong>{selectedOrder.trackingCarrierLabel || selectedOrder.trackingCarrier || 'Carrier'}:</strong>{' '}
+                          <span className="zc-tabular">{selectedOrder.trackingNumber}</span>
+                        </div>
+                        {selectedOrder.trackingLatestEvent ? (
+                          <div style={{ fontSize: '0.82rem', color: 'var(--zc-muted)' }}>
+                            Latest event: {selectedOrder.trackingLatestEvent.description}
+                            {selectedOrder.trackingLatestEvent.location
+                              ? ` · ${selectedOrder.trackingLatestEvent.location}`
+                              : ''}
+                          </div>
+                        ) : null}
+                        {selectedOrder.trackingLastSyncedAt && (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--zc-muted)' }}>
+                            Last synced: {new Date(selectedOrder.trackingLastSyncedAt).toLocaleString()}
+                            {selectedOrder.trackingSource ? ` · ${selectedOrder.trackingSource}` : ''}
+                          </div>
+                        )}
+                        {selectedOrder.trackingError && (
+                          <div style={{ fontSize: '0.8rem', color: '#991b1b' }}>
+                            Last sync notice: {selectedOrder.trackingError}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="zc-field">
+                      <label className="zc-label" htmlFor="adm-tracking-carrier">Shipping Carrier</label>
+                      <select
+                        id="adm-tracking-carrier"
+                        className="zc-input"
+                        value={trackingCarrierDraft}
+                        onChange={(e) => {
+                          setTrackingCarrierDraft(e.target.value);
+                          if (trackingFeedback) setTrackingFeedback(null);
+                        }}
+                      >
+                        <option value="">Select carrier...</option>
+                        {SUPPORTED_CARRIERS.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="zc-field">
+                      <label className="zc-label" htmlFor="adm-tracking-number">Tracking ID</label>
+                      <input
+                        id="adm-tracking-number"
+                        className="zc-input"
+                        placeholder="Enter real carrier Tracking ID"
+                        value={trackingDraft}
+                        onChange={(e) => {
+                          setTrackingDraft(e.target.value.toUpperCase());
+                          if (trackingFeedback) setTrackingFeedback(null);
+                        }}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </div>
+
+                    {trackingFeedback && (
+                      <div
+                        className={`zc-alert ${
+                          trackingFeedback.type === 'ok'
+                            ? 'zc-alert--ok'
+                            : trackingFeedback.type === 'warn'
+                              ? 'zc-alert--info'
+                              : 'zc-alert--error'
+                        }`}
+                        role="status"
+                        style={{ marginBottom: 0 }}
+                      >
+                        {trackingFeedback.text}
+                      </div>
+                    )}
+
+                    <div className="zc-admin-tracking-actions">
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--sm"
+                        disabled={trackingSaveBusy}
+                        onClick={() => void handleSaveTracking(selectedOrder.id)}
+                      >
+                        {trackingSaveBusy ? 'Saving...' : 'Save Tracking'}
+                      </button>
+                      {selectedOrder.trackingNumber && (
+                        <button
+                          type="button"
+                          className="zc-btn zc-btn--secondary zc-btn--sm"
+                          disabled={trackingSyncBusy}
+                          onClick={() => void handleSyncTracking(selectedOrder.id)}
+                        >
+                          <RefreshCw size={13} className={trackingSyncBusy ? 'zc-spin' : undefined} />
+                          <span>{trackingSyncBusy ? 'Syncing...' : 'Sync Carrier'}</span>
+                        </button>
+                      )}
+                      {selectedOrder.trackingNumber && (
+                        <button
+                          type="button"
+                          className="zc-btn zc-btn--text zc-btn--sm"
+                          disabled={trackingSaveBusy}
+                          onClick={() => void handleClearTracking(selectedOrder.id)}
+                        >
+                          Clear Tracking
+                        </button>
+                      )}
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--zc-muted)' }}>
+                      Saving a Tracking ID does not automatically mark the order as Shipped or Delivered.
+                    </p>
                   </div>
                   <div className="zc-field">
                     <label className="zc-label">Order Notes</label>

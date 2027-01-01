@@ -889,7 +889,25 @@ export async function finalizePaidOrder(params: {
 
 export async function updateOrderRecord(
   id: string,
-  patch: Partial<Pick<DbOrder, 'order_status' | 'payment_status' | 'tracking_number' | 'notes' | 'payment_reference_id'>>,
+  patch: Partial<
+    Pick<
+      DbOrder,
+      | 'order_status'
+      | 'payment_status'
+      | 'tracking_number'
+      | 'tracking_carrier'
+      | 'tracking_status'
+      | 'tracking_status_detail'
+      | 'tracking_events'
+      | 'tracking_estimated_delivery'
+      | 'tracking_last_synced_at'
+      | 'tracking_source'
+      | 'tracking_provider_id'
+      | 'tracking_last_error'
+      | 'notes'
+      | 'payment_reference_id'
+    >
+  >,
 ): Promise<DbOrder | null> {
   const now = new Date().toISOString();
   if (isSupabaseConfigured()) {
@@ -900,6 +918,34 @@ export async function updateOrderRecord(
       .eq('id', id)
       .select()
       .maybeSingle();
+    if (
+      error &&
+      /column .* does not exist|PGRST204|42703/i.test(`${error.code ?? ''} ${error.message ?? ''}`)
+    ) {
+      const extendedKeys = [
+        'tracking_carrier',
+        'tracking_status',
+        'tracking_status_detail',
+        'tracking_events',
+        'tracking_estimated_delivery',
+        'tracking_last_synced_at',
+        'tracking_source',
+        'tracking_provider_id',
+        'tracking_last_error',
+      ];
+      const fallbackPatch: Record<string, unknown> = { updated_at: now };
+      for (const [k, v] of Object.entries(patch)) {
+        if (!extendedKeys.includes(k)) fallbackPatch[k] = v;
+      }
+      const retry = await sb
+        .from('orders')
+        .update(fallbackPatch)
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+      assertNoDbError('orders (update fallback)', retry.error);
+      return retry.data ? normalizeOrder(retry.data as DbOrder) : null;
+    }
     assertNoDbError('orders (update)', error);
     return data ? normalizeOrder(data as DbOrder) : null;
   }
@@ -909,6 +955,62 @@ export async function updateOrderRecord(
     Object.assign(order, patch, { updated_at: now });
     return order;
   });
+}
+
+export async function findOrderById(id: string): Promise<DbOrder | null> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb.from('orders').select('*').eq('id', id).maybeSingle();
+    assertNoDbError('orders (lookup by id)', error);
+    return data ? normalizeOrder(data as DbOrder) : null;
+  }
+  const state = await ensureLocalState();
+  const order = state.orders.find((o) => o.id === id);
+  return order ? normalizeOrder(order) : null;
+}
+
+export async function findOrderByProviderTrackerId(
+  providerTrackerId: string,
+  trackingCode?: string,
+): Promise<DbOrder | null> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    if (providerTrackerId) {
+      const { data, error } = await sb
+        .from('orders')
+        .select('*')
+        .eq('tracking_provider_id', providerTrackerId)
+        .limit(1)
+        .maybeSingle();
+      if (!error && data) return normalizeOrder(data as DbOrder);
+    }
+    if (trackingCode) {
+      const clean = trackingCode.trim().replace(/\s+/g, '').toUpperCase();
+      if (/^[A-Z0-9-]+$/.test(clean)) {
+        const { data, error } = await sb
+          .from('orders')
+          .select('*')
+          .ilike('tracking_number', clean)
+          .limit(1)
+          .maybeSingle();
+        if (!error && data) return normalizeOrder(data as DbOrder);
+      }
+    }
+    return null;
+  }
+  const state = await ensureLocalState();
+  if (providerTrackerId) {
+    const byId = state.orders.find((o) => o.tracking_provider_id === providerTrackerId);
+    if (byId) return normalizeOrder(byId);
+  }
+  if (trackingCode) {
+    const clean = trackingCode.trim().replace(/\s+/g, '').toUpperCase();
+    const byNum = state.orders.find(
+      (o) => Boolean(o.tracking_number) && o.tracking_number!.replace(/\s+/g, '').toUpperCase() === clean,
+    );
+    if (byNum) return normalizeOrder(byNum);
+  }
+  return null;
 }
 
 export async function saveNewsletterSubscriber(email: string): Promise<DbNewsletterSubscriber> {

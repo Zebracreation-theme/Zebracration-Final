@@ -1,26 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  CalendarClock,
   Check,
-  ChevronDown,
-  ChevronUp,
+  CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   MapPin,
-  Package,
   PackageSearch,
-  Pause,
-  Play,
-  Receipt,
   RefreshCw,
   Share2,
-  ShoppingBag,
   Truck,
 } from 'lucide-react';
+import {
+  TRACKING_NO_SCANS_MESSAGE,
+  TRACKING_PENDING_ASSIGNMENT_MESSAGE,
+  TRACKING_UNAVAILABLE_MESSAGE,
+  isValidTrackingNumber,
+  normalizeTrackingNumberInput,
+} from '../../shared/tracking';
 import { storefrontApi } from '../lib/api';
-import type { OrderTrackingStep, PublicOrderTracking } from '../types/store';
+import type { CarrierTrackingStatus, PublicOrderTracking } from '../types/store';
 
 interface OrderTrackingViewProps {
   initialTrackingId?: string;
@@ -29,7 +32,6 @@ interface OrderTrackingViewProps {
   onUpdateUrlTrackingId?: (trackingId: string) => void;
 }
 
-const POLL_INTERVAL_MS = 10_000;
 const RECENT_IDS_KEY = 'zc_recent_tracking_ids';
 
 function loadRecentIds(): string[] {
@@ -57,7 +59,7 @@ function saveRecentId(id: string): string[] {
   return next;
 }
 
-function formatTimestamp(iso: string | null): string {
+function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
@@ -70,14 +72,15 @@ function formatTimestamp(iso: string | null): string {
   });
 }
 
-function formatTimeOnly(iso: string | null): string {
+function formatDateOnly(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
+  return d.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
   });
 }
 
@@ -91,20 +94,39 @@ function isSafeHttpsUrl(url: string | null | undefined): boolean {
   }
 }
 
-function StepIcon({ step }: { step: OrderTrackingStep }) {
-  if (step.state === 'complete') return <Check size={16} strokeWidth={2.4} />;
-  if (step.state === 'halted') return <AlertCircle size={16} strokeWidth={2.1} />;
-  switch (step.key) {
-    case 'shipped':
-      return <Truck size={15} strokeWidth={1.9} />;
+function TrackingStatusIcon({ status }: { status?: CarrierTrackingStatus | null }) {
+  switch (status) {
     case 'delivered':
-      return <MapPin size={15} strokeWidth={1.9} />;
-    case 'processing':
-      return <Package size={15} strokeWidth={1.9} />;
-    case 'paid':
-      return <Receipt size={15} strokeWidth={1.9} />;
+      return <CheckCircle2 size={18} strokeWidth={2.1} />;
+    case 'exception':
+    case 'returned_to_sender':
+    case 'cancelled':
+      return <AlertCircle size={18} strokeWidth={2.1} />;
+    case 'out_for_delivery':
+    case 'in_transit':
+    case 'picked_up':
+    case 'arrived_at_facility':
+      return <Truck size={18} strokeWidth={2} />;
     default:
-      return <ShoppingBag size={15} strokeWidth={1.9} />;
+      return <Clock size={18} strokeWidth={2} />;
+  }
+}
+
+function getStatusBadgeTone(status?: CarrierTrackingStatus | null): string {
+  switch (status) {
+    case 'delivered':
+      return 'zc-status--delivered';
+    case 'exception':
+    case 'returned_to_sender':
+    case 'cancelled':
+      return 'zc-status--cancelled';
+    case 'out_for_delivery':
+    case 'in_transit':
+    case 'arrived_at_facility':
+    case 'picked_up':
+      return 'zc-status--shipped';
+    default:
+      return 'zc-status--processing';
   }
 }
 
@@ -115,24 +137,24 @@ export function OrderTrackingView({
   onUpdateUrlTrackingId,
 }: OrderTrackingViewProps) {
   const [trackingInput, setTrackingInput] = useState(initialTrackingId);
-  const [activeQuery, setActiveQuery] = useState(initialTrackingId.trim().toUpperCase());
+  const [activeQuery, setActiveQuery] = useState(
+    initialTrackingId ? normalizeTrackingNumberInput(initialTrackingId) : '',
+  );
   const [tracking, setTracking] = useState<PublicOrderTracking | null>(null);
   const [loading, setLoading] = useState(Boolean(initialTrackingId.trim()));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [liveEnabled, setLiveEnabled] = useState(true);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [showAllSteps, setShowAllSteps] = useState(false);
   const [recentIds, setRecentIds] = useState<string[]>(() =>
     typeof window === 'undefined' ? [] : loadRecentIds(),
   );
 
   const isFetchingRef = useRef(false);
 
-  const fetchProgress = useCallback(
+  const fetchTracking = useCallback(
     async (queryId: string, opts?: { background?: boolean }) => {
-      const clean = queryId.trim().replace(/\s+/g, '').toUpperCase();
+      const clean = normalizeTrackingNumberInput(queryId);
       if (!clean || isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (opts?.background) {
@@ -154,7 +176,7 @@ export function OrderTrackingView({
           setError(
             err instanceof Error
               ? err.message
-              : 'Unable to find shipment progress for that Tracking ID.',
+              : TRACKING_UNAVAILABLE_MESSAGE,
           );
         }
       } finally {
@@ -167,40 +189,25 @@ export function OrderTrackingView({
   );
 
   useEffect(() => {
-    const clean = initialTrackingId.trim().replace(/\s+/g, '').toUpperCase();
+    const clean = normalizeTrackingNumberInput(initialTrackingId);
     if (clean) {
       setTrackingInput(clean);
-      void fetchProgress(clean);
+      void fetchTracking(clean);
     }
-  }, [initialTrackingId, fetchProgress]);
-
-  const isTerminal = useMemo(() => {
-    if (!tracking) return false;
-    return (
-      tracking.orderStatus === 'Delivered' ||
-      tracking.orderStatus === 'Cancelled' ||
-      tracking.orderStatus === 'Refunded'
-    );
-  }, [tracking]);
-
-  useEffect(() => {
-    if (!tracking || !activeQuery || !liveEnabled || isTerminal) return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void fetchProgress(activeQuery, { background: true });
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [tracking, activeQuery, liveEnabled, isTerminal, fetchProgress]);
+  }, [initialTrackingId, fetchTracking]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const clean = trackingInput.trim().replace(/\s+/g, '').toUpperCase();
-    if (clean.length < 6) {
-      setError('Please enter your complete Tracking ID or Order Number (e.g., ZC-26-...).');
+    const clean = normalizeTrackingNumberInput(trackingInput);
+    if (!clean) {
+      setError('Please enter your Tracking ID.');
       return;
     }
-    setLiveEnabled(true);
-    await fetchProgress(clean);
+    if (!isValidTrackingNumber(clean)) {
+      setError('Please enter a valid Tracking ID (6–80 letters, numbers, or hyphens).');
+      return;
+    }
+    await fetchTracking(clean);
   };
 
   const handleCopyId = async () => {
@@ -228,15 +235,20 @@ export function OrderTrackingView({
     }
   };
 
-  const activeStage = useMemo(() => {
-    if (!tracking || tracking.timeline.length === 0) return null;
-    return (
-      tracking.timeline.find((s) => s.state === 'current' || s.state === 'halted') ??
-      tracking.timeline[tracking.timeline.length - 1]
-    );
-  }, [tracking]);
-
-  const isLivePolling = Boolean(tracking && liveEnabled && !isTerminal);
+  const events = tracking?.trackingEvents ?? [];
+  const latestEvent = tracking?.trackingLatestEvent ?? events[0] ?? null;
+  const hasTrackingNumber = Boolean(tracking?.trackingNumber && tracking.trackingNumber.trim());
+  const carrierName = tracking?.trackingCarrierLabel || tracking?.carrier?.name || null;
+  const statusLabel = tracking?.trackingStatusLabel || (hasTrackingNumber ? 'Pending Carrier Scan' : 'Not Yet Assigned');
+  const honestNotice =
+    tracking?.trackingMessage ||
+    (!hasTrackingNumber
+      ? TRACKING_PENDING_ASSIGNMENT_MESSAGE
+      : events.length === 0
+        ? tracking?.liveTrackingAvailable === false
+          ? TRACKING_UNAVAILABLE_MESSAGE
+          : TRACKING_NO_SCANS_MESSAGE
+        : null);
 
   return (
     <section className="zc-section zc-scheme-paper">
@@ -251,15 +263,15 @@ export function OrderTrackingView({
         </button>
 
         <div className="zc-track-page__header">
-          <p className="zc-eyebrow">Real-Time US Fulfillment</p>
+          <p className="zc-eyebrow">Order Tracking</p>
           <h1 className="zc-heading zc-track-page__title">Track Your Order</h1>
           <p className="zc-track-page__lead">
-            Enter only your Tracking ID or Zebra Creation Order Number to view live packaging,
-            carrier dispatch, and delivery progress.
+            Enter your Tracking ID or Zebra Creation Order Number to view verified carrier
+            shipment status and scan history.
           </p>
         </div>
 
-        <form className="zc-card-panel zc-track-search" onSubmit={handleSubmit}>
+        <form className="zc-card-panel zc-track-search" onSubmit={handleSubmit} noValidate>
           <label className="zc-label" htmlFor="live-track-id-input">
             Tracking ID or Order Number
           </label>
@@ -272,13 +284,18 @@ export function OrderTrackingView({
                 className="zc-input zc-track-search__input"
                 placeholder="Enter Tracking ID or ZC-26-..."
                 value={trackingInput}
-                onChange={(e) => setTrackingInput(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  setTrackingInput(e.target.value.toUpperCase());
+                  if (error) setError(null);
+                }}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'track-lookup-error' : undefined}
                 autoComplete="off"
                 spellCheck={false}
               />
             </div>
-            <button type="submit" className="zc-btn" disabled={loading || !trackingInput.trim()}>
-              {loading ? 'Checking...' : 'Track Progress'}
+            <button type="submit" className="zc-btn" disabled={loading}>
+              {loading ? 'Checking...' : 'Track Order'}
             </button>
           </div>
 
@@ -292,8 +309,7 @@ export function OrderTrackingView({
                   className={`zc-track-recent__btn zc-tabular ${activeQuery === id ? 'zc-track-recent__btn--active' : ''}`}
                   onClick={() => {
                     setTrackingInput(id);
-                    setLiveEnabled(true);
-                    void fetchProgress(id);
+                    void fetchTracking(id);
                   }}
                 >
                   {id}
@@ -303,7 +319,12 @@ export function OrderTrackingView({
           )}
 
           {error && (
-            <div className="zc-alert zc-alert--error" style={{ marginTop: 14, marginBottom: 0 }} role="alert">
+            <div
+              id="track-lookup-error"
+              className="zc-alert zc-alert--error"
+              style={{ marginTop: 14, marginBottom: 0 }}
+              role="alert"
+            >
               {error}
             </div>
           )}
@@ -312,47 +333,38 @@ export function OrderTrackingView({
         {loading && !tracking && (
           <div className="zc-card-panel zc-track-loading" role="status">
             <RefreshCw size={20} className="zc-spin" aria-hidden="true" />
-            <span>Loading live fulfillment progress...</span>
+            <span>Checking carrier tracking updates...</span>
           </div>
         )}
 
         {tracking && (
           <div className="zc-card-panel zc-track-result">
-            {/* Live Polling Controls */}
+            {/* Sync Controls Bar */}
             <div className="zc-track-livebar">
               <div className="zc-track-livebar__status">
-                {isLivePolling && <span className="zc-live-dot" aria-hidden="true" />}
                 <span>
-                  {isTerminal
-                    ? `Order ${tracking.orderStatus}`
-                    : liveEnabled
-                      ? 'Live updates active (every 10s)'
-                      : 'Live updates paused'}
+                  {tracking.trackingLastSyncedAt
+                    ? `Last synced ${formatTimestamp(tracking.trackingLastSyncedAt)}`
+                    : tracking.liveTrackingAvailable === false
+                      ? 'Live carrier tracking unavailable'
+                      : 'Awaiting first carrier scan'}
                 </span>
-                <span className="zc-track-livebar__time zc-tabular">
-                  · Updated {formatTimeOnly(tracking.refreshedAt)}
-                </span>
+                {tracking.trackingSource && (
+                  <span className="zc-track-livebar__time">
+                    · Source: {tracking.trackingSource}
+                  </span>
+                )}
               </div>
 
               <div className="zc-track-livebar__actions">
-                {!isTerminal && (
-                  <button
-                    type="button"
-                    className="zc-track-tool-btn"
-                    onClick={() => setLiveEnabled((prev) => !prev)}
-                  >
-                    {liveEnabled ? <Pause size={13} /> : <Play size={13} />}
-                    {liveEnabled ? 'Pause Live' : 'Resume Live'}
-                  </button>
-                )}
                 <button
                   type="button"
                   className="zc-track-tool-btn"
-                  onClick={() => void fetchProgress(activeQuery || tracking.orderNumber, { background: true })}
+                  onClick={() => void fetchTracking(activeQuery || tracking.trackingNumber || tracking.orderNumber, { background: true })}
                   disabled={refreshing}
                 >
                   <RefreshCw size={13} className={refreshing ? 'zc-spin' : ''} />
-                  {refreshing ? 'Syncing...' : 'Refresh Now'}
+                  {refreshing ? 'Refreshing...' : 'Refresh'}
                 </button>
                 <button type="button" className="zc-track-tool-btn" onClick={handleShareLink}>
                   {copiedLink ? <Check size={13} /> : <Share2 size={13} />}
@@ -361,10 +373,10 @@ export function OrderTrackingView({
               </div>
             </div>
 
-            {/* Identity & Destination Header */}
+            {/* Shipment Summary Header */}
             <div className="zc-track-result__top">
               <div>
-                <p className="zc-eyebrow">Shipment Progress</p>
+                <p className="zc-eyebrow">Shipment Summary</p>
                 <div className="zc-track-result__id-row">
                   <h2 className="zc-heading zc-track-result__order zc-tabular">
                     {tracking.trackingNumber || tracking.orderNumber}
@@ -376,63 +388,101 @@ export function OrderTrackingView({
                 </div>
                 <p className="zc-track-result__sub zc-tabular">
                   Order {tracking.orderNumber} · {tracking.itemCount}{' '}
-                  {tracking.itemCount === 1 ? 'item' : 'items'} · Destination:{' '}
-                  <strong>
-                    {tracking.destination.city}, {tracking.destination.state}, US
-                  </strong>
+                  {tracking.itemCount === 1 ? 'item' : 'items'}
+                  {carrierName ? ` · Carrier: ${carrierName}` : ''}
+                  {tracking.destination.city && tracking.destination.state
+                    ? ` · Destination: ${tracking.destination.city}, ${tracking.destination.state}, US`
+                    : ''}
                 </p>
               </div>
 
               <div className="zc-track-result__status-box">
-                <span
-                  className={`zc-status zc-status--${tracking.orderStatus.toLowerCase()}`}
-                >
-                  {tracking.orderStatus}
+                <span className={`zc-status ${getStatusBadgeTone(tracking.trackingStatus)}`}>
+                  <TrackingStatusIcon status={tracking.trackingStatus} />
+                  <span>{statusLabel}</span>
                 </span>
-                <span className="zc-track-result__eta">{tracking.estimatedWindow}</span>
+                {tracking.trackingEstimatedDelivery && (
+                  <span className="zc-track-result__eta">
+                    <CalendarClock size={13} aria-hidden="true" />
+                    <span>Est. delivery: {formatDateOnly(tracking.trackingEstimatedDelivery)}</span>
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Horizontal Progress Stepper */}
-            <ol className="zc-track-stepper" aria-label="Order progress stages">
-              {tracking.timeline.map((step) => (
-                <li
-                  key={step.key}
-                  className={`zc-track-step zc-track-step--${step.state}`}
-                >
-                  <div className="zc-track-step__node" aria-hidden="true">
-                    <StepIcon step={step} />
-                  </div>
-                  <div className="zc-track-step__label">{step.label}</div>
-                </li>
-              ))}
-            </ol>
-
-            {/* Focused Active Stage Card */}
-            {activeStage && (
+            {/* Latest Verified Carrier Event OR Honest Pending/Unavailable Notice */}
+            {latestEvent ? (
               <div
-                className={`zc-track-stage-card ${activeStage.state === 'halted' ? 'zc-track-stage-card--halted' : ''}`}
+                className={`zc-track-stage-card ${
+                  latestEvent.status === 'exception' || latestEvent.status === 'returned_to_sender'
+                    ? 'zc-track-stage-card--halted'
+                    : ''
+                }`}
               >
                 <div className="zc-track-stage-card__head">
-                  <strong>{activeStage.label}</strong>
-                  {activeStage.timestamp && (
-                    <time dateTime={activeStage.timestamp} className="zc-tabular">
-                      {formatTimestamp(activeStage.timestamp)}
-                    </time>
-                  )}
+                  <strong>{latestEvent.statusLabel}</strong>
+                  <time dateTime={latestEvent.timestamp} className="zc-tabular">
+                    {formatTimestamp(latestEvent.timestamp)}
+                  </time>
                 </div>
-                <p>{activeStage.description}</p>
+                <p>{latestEvent.description}</p>
+                {latestEvent.location && (
+                  <p className="zc-track-event-loc">
+                    <MapPin size={13} aria-hidden="true" />
+                    <span>{latestEvent.location}</span>
+                  </p>
+                )}
+              </div>
+            ) : (
+              honestNotice && (
+                <div className="zc-alert zc-alert--info" role="status" style={{ marginTop: 18 }}>
+                  {honestNotice}
+                </div>
+              )
+            )}
+
+            {/* Verified Carrier Scan Timeline (rendered ONLY when real carrier events exist) */}
+            {events.length > 0 && (
+              <div className="zc-track-events">
+                <h3 className="zc-track-events__heading">Carrier Tracking History</h3>
+                <ol className="zc-track-events__list" aria-label="Verified carrier tracking events">
+                  {events.map((ev, index) => (
+                    <li
+                      key={ev.id}
+                      className={`zc-track-event-item ${index === 0 ? 'zc-track-event-item--latest' : ''}`}
+                    >
+                      <span className="zc-track-event-item__dot" aria-hidden="true" />
+                      <div className="zc-track-event-item__content">
+                        <div className="zc-track-event-item__head">
+                          <strong>{ev.description}</strong>
+                          <time dateTime={ev.timestamp} className="zc-tabular">
+                            {formatTimestamp(ev.timestamp)}
+                          </time>
+                        </div>
+                        <div className="zc-track-event-item__meta">
+                          <span>{ev.statusLabel}</span>
+                          {ev.location && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{ev.location}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
               </div>
             )}
 
-            {/* Carrier & Tracking Number Card */}
+            {/* Carrier Info & Privacy Tile */}
             <div className="zc-track-carrier-grid">
               <div className="zc-track-info-tile">
-                <span className="zc-label">US Carrier Dispatch</span>
-                {tracking.trackingNumber ? (
+                <span className="zc-label">Carrier Details</span>
+                {hasTrackingNumber ? (
                   <div className="zc-track-carrier-row">
                     <div>
-                      <strong>{tracking.carrier?.name || 'US Carrier'}</strong>
+                      <strong>{carrierName || 'Assigned Carrier'}</strong>
                       <div className="zc-tabular" style={{ fontSize: '0.88rem', color: 'var(--zc-muted)' }}>
                         {tracking.trackingNumber}
                       </div>
@@ -444,41 +494,33 @@ export function OrderTrackingView({
                         rel="noopener noreferrer"
                         className="zc-btn zc-btn--outline zc-btn--sm"
                       >
-                        Track on {tracking.carrier!.name}
+                        Track on {carrierName || 'Carrier'}
                         <ExternalLink size={14} />
                       </a>
                     )}
                   </div>
                 ) : (
                   <p style={{ margin: '4px 0 0', color: 'var(--zc-muted)', fontSize: '0.9rem' }}>
-                    Carrier tracking label will appear here once dispatched. Live updates remain active automatically.
+                    {TRACKING_PENDING_ASSIGNMENT_MESSAGE}
                   </p>
                 )}
               </div>
 
               <div className="zc-track-info-tile">
-                <span className="zc-label">Payment &amp; Privacy</span>
-                <p style={{ margin: '4px 0 0', fontSize: '0.92rem' }}>
-                  Payment status: <strong style={{ textTransform: 'capitalize' }}>{tracking.paymentStatus}</strong>
+                <span className="zc-label">Privacy &amp; Verification</span>
+                <p style={{ margin: '4px 0 0', fontSize: '0.88rem', color: 'var(--zc-ink)' }}>
+                  Only verified shipment status and carrier scan events are displayed here.
                 </p>
                 <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: 'var(--zc-muted)' }}>
-                  Personal contact &amp; street details stay hidden on Tracking-ID lookups.
+                  Customer email, phone number, street address, and payment details are never shown on public tracking lookups.
                 </p>
               </div>
             </div>
 
-            {/* Expandable Full Event Log */}
             <div className="zc-track-history-toggle">
-              <button
-                type="button"
-                className="zc-btn zc-btn--text zc-btn--sm"
-                onClick={() => setShowAllSteps((prev) => !prev)}
-                aria-expanded={showAllSteps}
-              >
-                {showAllSteps ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                <span>{showAllSteps ? 'Hide Stage History' : 'View All Stage Details'}</span>
-              </button>
-
+              <span style={{ fontSize: '0.82rem', color: 'var(--zc-muted)' }}>
+                Order status: <strong>{tracking.orderStatus}</strong>
+              </span>
               <button
                 type="button"
                 className="zc-btn zc-btn--text zc-btn--sm"
@@ -487,24 +529,6 @@ export function OrderTrackingView({
                 Need help with this shipment?
               </button>
             </div>
-
-            {showAllSteps && (
-              <div className="zc-track-history-list">
-                {tracking.timeline.map((step) => (
-                  <div key={step.key} className="zc-track-history-item">
-                    <div className="zc-track-history-item__title">
-                      <strong>{step.label}</strong>
-                      {step.timestamp && (
-                        <time dateTime={step.timestamp} className="zc-tabular">
-                          {formatTimestamp(step.timestamp)}
-                        </time>
-                      )}
-                    </div>
-                    <p>{step.description}</p>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>

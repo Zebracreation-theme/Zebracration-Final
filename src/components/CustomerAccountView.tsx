@@ -811,62 +811,103 @@ export function CustomerAccountView({
                       </div>
                     ) : (
                       <div className="zc-order-list">
-                        {orders.map((order) => (
-                          <article key={order.id} className="zc-order-row">
-                            <div className="zc-order-row__media">
-                              {order.previewImage ? (
-                                <img
-                                  src={order.previewImage}
-                                  alt={order.previewTitle}
-                                  referrerPolicy="no-referrer"
-                                  className="zc-order-row__img"
-                                />
-                              ) : (
-                                <div className="zc-track-item__fallback" aria-hidden="true">
-                                  <Package size={18} strokeWidth={1.5} />
+                        {orders.map((order) => {
+                          const hasTracking = Boolean(order.trackingNumber && order.trackingNumber.trim());
+                          const latestEvent = order.trackingLatestEvent ?? null;
+                          return (
+                            <article key={order.id} className="zc-order-row">
+                              <div className="zc-order-row__media">
+                                {order.previewImage ? (
+                                  <img
+                                    src={order.previewImage}
+                                    alt={order.previewTitle}
+                                    referrerPolicy="no-referrer"
+                                    className="zc-order-row__img"
+                                  />
+                                ) : (
+                                  <div className="zc-track-item__fallback" aria-hidden="true">
+                                    <Package size={18} strokeWidth={1.5} />
+                                  </div>
+                                )}
+                              </div>
+                              <div className="zc-order-row__info">
+                                <div className="zc-order-row__num zc-tabular">{order.orderNumber}</div>
+                                <div className="zc-order-row__meta">
+                                  <span>{order.orderStatus}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{formatDate(order.createdAt)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {order.itemCount} {order.itemCount === 1 ? 'item' : 'items'}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="zc-tabular">{formatUsd(order.totalAmount)}</span>
                                 </div>
-                              )}
-                            </div>
-                            <div className="zc-order-row__info">
-                              <div className="zc-order-row__num zc-tabular">{order.orderNumber}</div>
-                              <div className="zc-order-row__meta">
-                                <span>{order.orderStatus}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{formatDate(order.createdAt)}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  {order.itemCount} {order.itemCount === 1 ? 'item' : 'items'}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="zc-tabular">{formatUsd(order.totalAmount)}</span>
+                                <div className="zc-order-row__sub">
+                                  {order.destinationCity}, {order.destinationState}
+                                  {hasTracking ? (
+                                    <>
+                                      {order.trackingCarrierLabel ? ` · ${order.trackingCarrierLabel}` : ''}
+                                      {' · Tracking '}
+                                      <span className="zc-tabular">{order.trackingNumber}</span>
+                                    </>
+                                  ) : null}
+                                </div>
+                                {hasTracking ? (
+                                  <div className="zc-order-row__tracking-state">
+                                    {order.trackingStatusLabel && (
+                                      <span className="zc-status-pill">
+                                        {order.trackingStatusLabel}
+                                      </span>
+                                    )}
+                                    {latestEvent ? (
+                                      <span className="zc-order-row__tracking-update">
+                                        {latestEvent.description}
+                                        {latestEvent.location ? ` · ${latestEvent.location}` : ''}
+                                      </span>
+                                    ) : order.trackingUnavailableReason ? (
+                                      <span className="zc-order-row__tracking-update">
+                                        {order.trackingUnavailableReason}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                ) : (
+                                  <p className="zc-order-row__tracking-pending">
+                                    Tracking information is not available yet. Your order has not been assigned a shipment tracking number.
+                                  </p>
+                                )}
                               </div>
-                              <div className="zc-order-row__sub">
-                                {order.destinationCity}, {order.destinationState}
-                                {order.trackingNumber ? ` · Tracking ${order.trackingNumber}` : ''}
+                              <div className="zc-order-row__actions">
+                                {onRepeatOrder && order.items && order.items.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="zc-btn zc-btn--outline zc-btn--sm"
+                                    onClick={() => handleRepeatClick(order)}
+                                  >
+                                    <RotateCw size={13} />
+                                    <span>Buy Again</span>
+                                  </button>
+                                )}
+                                {hasTracking && (
+                                  <button
+                                    type="button"
+                                    className="zc-btn zc-btn--secondary zc-btn--sm"
+                                    onClick={() => {
+                                      if (onNavigateTrack) {
+                                        onNavigateTrack(order.trackingNumber!);
+                                      } else {
+                                        void handleOpenOwnerTracking(order.orderNumber);
+                                      }
+                                    }}
+                                  >
+                                    <span>Track Order</span>
+                                    <ArrowRight size={14} />
+                                  </button>
+                                )}
                               </div>
-                            </div>
-                            <div className="zc-order-row__actions">
-                              {onRepeatOrder && order.items && order.items.length > 0 && (
-                                <button
-                                  type="button"
-                                  className="zc-btn zc-btn--outline zc-btn--sm"
-                                  onClick={() => handleRepeatClick(order)}
-                                >
-                                  <RotateCw size={13} />
-                                  <span>Buy Again</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="zc-btn zc-btn--secondary zc-btn--sm"
-                                onClick={() => void handleOpenOwnerTracking(order.orderNumber)}
-                              >
-                                <span>Track Order</span>
-                                <ArrowRight size={14} />
-                              </button>
-                            </div>
-                          </article>
-                        ))}
+                            </article>
+                          );
+                        })}
                       </div>
                     )}
                   </>

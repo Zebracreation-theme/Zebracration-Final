@@ -345,6 +345,18 @@ export interface OrderRecord {
   orderStatus: OrderStatus;
   paymentReferenceId: string | null;
   trackingNumber: string | null;
+  trackingCarrier?: string | null;
+  trackingCarrierLabel?: string | null;
+  trackingStatus?: CarrierTrackingStatus | null;
+  trackingStatusLabel?: string | null;
+  trackingStatusDetail?: string | null;
+  trackingLatestEvent?: CarrierTrackingEvent | null;
+  trackingEvents?: CarrierTrackingEvent[];
+  trackingEstimatedDelivery?: string | null;
+  trackingLastSyncedAt?: string | null;
+  trackingSource?: string | null;
+  trackingError?: string | null;
+  trackingUrl?: string | null;
   notes: string;
   items: OrderItem[];
   createdAt: string;
@@ -430,7 +442,39 @@ export interface OrderTrackingStep {
   timestamp: string | null;
 }
 
+export type CarrierTrackingStatus =
+  | 'pending'
+  | 'label_created'
+  | 'info_received'
+  | 'picked_up'
+  | 'in_transit'
+  | 'arrived_at_facility'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'exception'
+  | 'returned_to_sender'
+  | 'cancelled'
+  | 'unknown';
+
+export interface CarrierTrackingEvent {
+  id: string;
+  status: CarrierTrackingStatus;
+  statusLabel: string;
+  rawStatus: string;
+  description: string;
+  location: string | null;
+  timestamp: string;
+}
+
+export interface TrackingProviderStatus {
+  configured: boolean;
+  provider: string;
+  webhookConfigured: boolean;
+  missingSecrets: string[];
+}
+
 export interface OrderTrackingCarrier {
+  code?: string;
   name: string;
   trackingUrl: string | null;
 }
@@ -448,6 +492,18 @@ export interface OrderTrackingDetails {
   currency: 'USD';
   trackingNumber: string | null;
   carrier: OrderTrackingCarrier | null;
+  trackingCarrier?: string | null;
+  trackingCarrierLabel?: string | null;
+  trackingStatus?: CarrierTrackingStatus | null;
+  trackingStatusLabel?: string | null;
+  trackingStatusDetail?: string | null;
+  trackingEvents?: CarrierTrackingEvent[];
+  trackingLatestEvent?: CarrierTrackingEvent | null;
+  trackingEstimatedDelivery?: string | null;
+  trackingLastSyncedAt?: string | null;
+  trackingSource?: string | null;
+  liveTrackingAvailable?: boolean;
+  trackingMessage?: string | null;
   estimatedWindow: string;
   destination: {
     city: string;
@@ -472,6 +528,18 @@ export interface PublicOrderTracking {
   paymentStatus: PaymentStatus;
   trackingNumber: string | null;
   carrier: OrderTrackingCarrier | null;
+  trackingCarrier?: string | null;
+  trackingCarrierLabel?: string | null;
+  trackingStatus?: CarrierTrackingStatus | null;
+  trackingStatusLabel?: string | null;
+  trackingStatusDetail?: string | null;
+  trackingEvents?: CarrierTrackingEvent[];
+  trackingLatestEvent?: CarrierTrackingEvent | null;
+  trackingEstimatedDelivery?: string | null;
+  trackingLastSyncedAt?: string | null;
+  trackingSource?: string | null;
+  liveTrackingAvailable?: boolean;
+  trackingMessage?: string | null;
   estimatedWindow: string;
   destination: {
     city: string;
@@ -519,6 +587,15 @@ export interface CustomerOrderSummary {
   currency: 'USD';
   itemCount: number;
   trackingNumber: string | null;
+  trackingAvailable?: boolean;
+  trackingCarrier?: string | null;
+  trackingCarrierLabel?: string | null;
+  trackingStatus?: CarrierTrackingStatus | null;
+  trackingStatusLabel?: string | null;
+  trackingLatestEvent?: CarrierTrackingEvent | null;
+  trackingLastSyncedAt?: string | null;
+  trackingSource?: string | null;
+  trackingUnavailableReason?: string | null;
   destinationCity: string;
   destinationState: string;
   createdAt: string;

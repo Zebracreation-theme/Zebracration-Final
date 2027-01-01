@@ -382,12 +382,14 @@ export function OrderTrackingModal({
             <div className="zc-track-section">
               <div className="zc-track-summary-line">
                 <div>
-                  <span className="zc-track-summary-label">Current stage</span>
+                  <span className="zc-track-summary-label">Order status</span>
                   <strong className="zc-track-summary-val">{tracking.orderStatus}</strong>
                 </div>
                 <div>
-                  <span className="zc-track-summary-label">Delivery window</span>
-                  <strong className="zc-track-summary-val">{tracking.estimatedWindow}</strong>
+                  <span className="zc-track-summary-label">Carrier status</span>
+                  <strong className="zc-track-summary-val">
+                    {tracking.trackingStatusLabel || (tracking.trackingNumber ? 'Pending Carrier Scan' : 'Not Yet Assigned')}
+                  </strong>
                 </div>
                 <div>
                   <span className="zc-track-summary-label">Payment</span>
@@ -397,73 +399,118 @@ export function OrderTrackingModal({
                 </div>
               </div>
 
-              {/* Interactive Stepper */}
-              <div className="zc-stepper" role="list" aria-label="Order fulfillment stages">
-                {!isHalted && (
-                  <div className="zc-stepper__track" aria-hidden="true">
-                    <div
-                      className="zc-stepper__fill"
-                      style={{ transform: `scaleX(${progressRatio / 100})` }}
-                    />
-                  </div>
-                )}
-                {tracking.timeline.map((step) => {
-                  const isSelected = activeStep?.key === step.key;
-                  return (
-                    <button
-                      key={step.key}
-                      type="button"
-                      role="listitem"
-                      aria-current={step.state === 'current' ? 'step' : undefined}
-                      aria-pressed={isSelected}
-                      className={`zc-step zc-step--${step.state} ${isSelected ? 'zc-step--selected' : ''}`}
-                      onClick={() => setSelectedStepKey(step.key)}
-                    >
-                      <span className="zc-step__node" aria-hidden="true">
-                        <StepIcon step={step} />
-                      </span>
-                      <span className="zc-step__label">{step.label}</span>
-                      <span className="zc-step__sub">
-                        {step.timestamp
-                          ? formatDateOnly(step.timestamp)
-                          : step.state === 'current'
-                            ? 'In progress'
-                            : step.state === 'complete'
-                              ? 'Completed'
-                              : 'Upcoming'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              {tracking.trackingEstimatedDelivery && (
+                <div className="zc-track-note">
+                  Carrier estimated delivery: <strong>{formatDateOnly(tracking.trackingEstimatedDelivery)}</strong>
+                </div>
+              )}
 
-              {/* Focused Step Detail */}
-              {activeStep && (
-                <div className="zc-track-detail" role="region" aria-live="polite">
-                  <div className="zc-track-detail__head">
-                    <strong>{activeStep.label}</strong>
-                    <span className="zc-track-detail__time zc-tabular">
-                      {activeStep.timestamp
-                        ? formatTimestamp(activeStep.timestamp)
-                        : activeStep.state === 'current'
-                          ? 'Active stage'
-                          : activeStep.state === 'complete'
-                            ? 'Completed'
-                            : 'Pending previous step'}
-                    </span>
+              {/* Real verified carrier tracking events */}
+              {(tracking.trackingEvents?.length ?? 0) > 0 ? (
+                <div className="zc-track-events">
+                  <ol className="zc-track-events__list" aria-label="Verified carrier tracking events">
+                    {tracking.trackingEvents!.map((ev, index) => (
+                      <li
+                        key={ev.id}
+                        className={`zc-track-event-item ${index === 0 ? 'zc-track-event-item--latest' : ''}`}
+                      >
+                        <span className="zc-track-event-item__dot" aria-hidden="true" />
+                        <div className="zc-track-event-item__content">
+                          <div className="zc-track-event-item__head">
+                            <strong>{ev.description}</strong>
+                            <time dateTime={ev.timestamp} className="zc-tabular">
+                              {formatTimestamp(ev.timestamp)}
+                            </time>
+                          </div>
+                          <div className="zc-track-event-item__meta">
+                            <span>{ev.statusLabel}</span>
+                            {ev.location && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{ev.location}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ) : tracking.timeline.length > 0 ? (
+                <>
+                  <div className="zc-stepper" role="list" aria-label="Order fulfillment stages">
+                    {!isHalted && (
+                      <div className="zc-stepper__track" aria-hidden="true">
+                        <div
+                          className="zc-stepper__fill"
+                          style={{ transform: `scaleX(${progressRatio / 100})` }}
+                        />
+                      </div>
+                    )}
+                    {tracking.timeline.map((step) => {
+                      const isSelected = activeStep?.key === step.key;
+                      return (
+                        <button
+                          key={step.key}
+                          type="button"
+                          role="listitem"
+                          aria-current={step.state === 'current' ? 'step' : undefined}
+                          aria-pressed={isSelected}
+                          className={`zc-step zc-step--${step.state} ${isSelected ? 'zc-step--selected' : ''}`}
+                          onClick={() => setSelectedStepKey(step.key)}
+                        >
+                          <span className="zc-step__node" aria-hidden="true">
+                            <StepIcon step={step} />
+                          </span>
+                          <span className="zc-step__label">{step.label}</span>
+                          <span className="zc-step__sub">
+                            {step.timestamp
+                              ? formatDateOnly(step.timestamp)
+                              : step.state === 'current'
+                                ? 'In progress'
+                                : step.state === 'complete'
+                                  ? 'Completed'
+                                  : 'Upcoming'}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <p className="zc-track-detail__desc">{activeStep.description}</p>
+
+                  {activeStep && (
+                    <div className="zc-track-detail" role="region" aria-live="polite">
+                      <div className="zc-track-detail__head">
+                        <strong>{activeStep.label}</strong>
+                        <span className="zc-track-detail__time zc-tabular">
+                          {activeStep.timestamp ? formatTimestamp(activeStep.timestamp) : 'Pending'}
+                        </span>
+                      </div>
+                      <p className="zc-track-detail__desc">{activeStep.description}</p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="zc-alert zc-alert--info" role="status" style={{ marginBottom: 0 }}>
+                  {tracking.trackingMessage ||
+                    (tracking.trackingNumber
+                      ? 'Live tracking is currently unavailable. Please try again later.'
+                      : 'Tracking information is not available yet. Your order has not been assigned a shipment tracking number.')}
                 </div>
               )}
 
               {/* Carrier & Tracking Number */}
-              {tracking.trackingNumber ? (
+              {tracking.trackingNumber && (
                 <div className="zc-carrier-bar">
                   <div>
                     <span className="zc-track-summary-label">
-                      {tracking.carrier?.name || 'US Carrier'} tracking number
+                      {tracking.trackingCarrierLabel || tracking.carrier?.name || 'Carrier'} tracking number
                     </span>
                     <code className="zc-carrier-code zc-tabular">{tracking.trackingNumber}</code>
+                    {tracking.trackingLastSyncedAt && (
+                      <div className="zc-track-note" style={{ marginTop: 4 }}>
+                        Last synced {formatTimestamp(tracking.trackingLastSyncedAt)}
+                      </div>
+                    )}
                   </div>
                   <div className="zc-carrier-actions">
                     <button
@@ -487,12 +534,6 @@ export function OrderTrackingModal({
                     )}
                   </div>
                 </div>
-              ) : (
-                !isHalted && (
-                  <p className="zc-track-note">
-                    A carrier tracking number will appear here automatically once your parcel is handed off for US delivery.
-                  </p>
-                )
               )}
             </div>
           )}

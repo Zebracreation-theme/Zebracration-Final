@@ -21,6 +21,8 @@ import {
   deleteProductReviewById,
   deletePromoCodeById,
   finalizePaidOrder,
+  findOrderById,
+  findOrderByProviderTrackerId,
   findOrderWithItemsByNumber,
   findOrderWithItemsByTrackingOrNumber,
   findPublishedProductById,
@@ -112,6 +114,28 @@ import {
 } from './server/taxonomy.ts';
 import { getSeedProductIds } from './server/seedData.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
+import {
+  DEFAULT_SYNC_COOLDOWN_MS,
+  SUPPORTED_CARRIERS,
+  TRACKING_NO_SCANS_MESSAGE,
+  TRACKING_PENDING_ASSIGNMENT_MESSAGE,
+  TRACKING_UNAVAILABLE_MESSAGE,
+  buildCarrierTrackingUrl,
+  deriveStoredTrackingStatus,
+  fetchOrRegisterEasyPostTracker,
+  getCarrierLabel,
+  getTrackingProviderConfig,
+  getTrackingStatusLabel,
+  isValidTrackingNumber,
+  normalizeEasyPostTracker,
+  normalizeTrackingNumberInput,
+  resolveCarrierOption,
+  shouldSyncTrackingNow,
+  type CarrierTrackingSnapshot,
+  type EasyPostTrackerResponse,
+  type VerifiedTrackingEvent,
+} from './shared/tracking.ts';
+import { verifyHmacSha256Hex } from './functions/_lib/crypto.ts';
 import type {
   DbCustomerAddress,
   DbInventory,
@@ -1358,35 +1382,97 @@ async function startServer() {
     }
   });
 
+  // Real Carrier Tracking Webhook (EasyPost Tracker API v2)
+  app.post('/api/webhooks/easypost', async (req, res) => {
+    const webhookSecret = process.env.EASYPOST_WEBHOOK_SECRET?.trim();
+    if (!webhookSecret) {
+      res.status(503).json({ error: 'Webhook secret (EASYPOST_WEBHOOK_SECRET) is not configured.' });
+      return;
+    }
+    const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
+    const sigHeader =
+      String(
+        req.headers['x-hmac-signature-v2'] ??
+          req.headers['x-hmac-signature'] ??
+          '',
+      ).trim() || null;
+    const valid = await verifyHmacSha256Hex(rawBody, sigHeader, webhookSecret);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+    let payload: { description?: string; result?: EasyPostTrackerResponse };
+    try {
+      payload = JSON.parse(rawBody) as typeof payload;
+    } catch {
+      res.status(400).json({ error: 'Invalid JSON webhook payload.' });
+      return;
+    }
+    if (payload.description !== 'tracker.created' && payload.description !== 'tracker.updated') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    const tracker = payload.result;
+    if (!tracker || typeof tracker !== 'object') {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    try {
+      const order = await findOrderByProviderTrackerId(tracker.id ?? '', tracker.tracking_code);
+      if (!order) {
+        res.json({ ok: true, matched: false });
+        return;
+      }
+      const snapshot = normalizeEasyPostTracker(
+        tracker,
+        order.tracking_carrier || tracker.carrier || 'Other',
+        order.tracking_number || tracker.tracking_code || '',
+      );
+      await updateOrderRecord(order.id, buildTrackingSnapshotDbPatch(snapshot));
+      res.json({
+        ok: true,
+        matched: true,
+        orderNumber: order.order_number,
+        trackingStatus: snapshot.status,
+        eventCount: snapshot.events.length,
+      });
+    } catch (err) {
+      console.error('EasyPost webhook error:', err);
+      res.status(500).json({ error: 'Unable to process tracker webhook.' });
+    }
+  });
+
   // Public Order Status Lookup — require both the unpredictable order number and matching customer email.
   const lookupOrderSchema = z.object({
     orderNumber: z.string().trim().min(1).max(80).regex(/^[A-Za-z0-9-]+$/, 'Invalid order number format.'),
     email: z.string().trim().email().max(180),
   });
 
-  function inferUsCarrier(trackingNumber: string | null): OrderTrackingCarrier | null {
-    const raw = trackingNumber?.trim();
-    if (!raw) return null;
-    const cleaned = raw.replace(/\s+/g, '');
-    if (/^1Z[A-Z0-9]{16}$/i.test(cleaned)) {
-      return {
-        name: 'UPS',
-        trackingUrl: `https://www.ups.com/track?tracknum=${encodeURIComponent(cleaned)}`,
-      };
-    }
-    if (/^(94|92|93|95|82)\d{18,22}$/.test(cleaned) || /^[A-Z]{2}\d{9}US$/i.test(cleaned)) {
-      return {
-        name: 'USPS',
-        trackingUrl: `https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(cleaned)}`,
-      };
-    }
-    if (/^\d{12}$|^\d{15}$|^\d{20}$|^\d{22}$/.test(cleaned)) {
-      return {
-        name: 'FedEx',
-        trackingUrl: `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(cleaned)}`,
-      };
-    }
-    return { name: 'US Carrier', trackingUrl: null };
+  function buildTrackingSnapshotDbPatch(snapshot: CarrierTrackingSnapshot) {
+    return {
+      tracking_carrier: snapshot.carrierCode,
+      tracking_status: snapshot.status,
+      tracking_status_detail: snapshot.statusDetail,
+      tracking_events: snapshot.events,
+      tracking_estimated_delivery: snapshot.estimatedDelivery,
+      tracking_last_synced_at: snapshot.lastSyncedAt,
+      tracking_source: snapshot.source,
+      tracking_provider_id: snapshot.providerTrackerId,
+      tracking_last_error: null,
+    };
+  }
+
+  function safeTrackingEvents(raw: unknown): VerifiedTrackingEvent[] {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(
+        (ev): ev is VerifiedTrackingEvent =>
+          Boolean(ev) &&
+          typeof ev === 'object' &&
+          typeof (ev as VerifiedTrackingEvent).description === 'string' &&
+          typeof (ev as VerifiedTrackingEvent).timestamp === 'string',
+      )
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }
 
   function buildOrderTrackingPayload(
@@ -1394,97 +1480,29 @@ async function startServer() {
     items: DbOrderItem[],
     supportEmail: string,
     includeFullAddress: boolean,
+    syncState?: { liveTrackingAvailable: boolean; providerConfigured: boolean; trackingMessage?: string | null },
   ): OrderTrackingDetails {
-    const status = order.order_status;
-    const stageOrder: Array<'Pending' | 'Paid' | 'Processing' | 'Shipped' | 'Delivered'> = [
-      'Pending',
-      'Paid',
-      'Processing',
-      'Shipped',
-      'Delivered',
-    ];
-    const isHalted = status === 'Cancelled' || status === 'Refunded';
-    const currentIndex = isHalted ? -1 : stageOrder.indexOf(status);
+    const providerConfigured = syncState?.providerConfigured ?? getTrackingProviderConfig(process.env).configured;
+    const liveTrackingAvailable = syncState?.liveTrackingAvailable ?? providerConfigured;
+    const hasTrackingNumber = Boolean(order.tracking_number && order.tracking_number.trim());
+    const events = safeTrackingEvents(order.tracking_events);
+    const latestEvent = events[0] ?? null;
+    const trackingStatus = hasTrackingNumber ? deriveStoredTrackingStatus(order.tracking_status) : null;
+    const trackingCarrier = order.tracking_carrier ?? null;
+    const carrierLabel = getCarrierLabel(trackingCarrier);
+    const trackingUrl = buildCarrierTrackingUrl(trackingCarrier, order.tracking_number);
 
-    const baseSteps: Array<{
-      key: OrderTrackingStep['key'];
-      label: string;
-      description: string;
-    }> = [
-      {
-        key: 'placed',
-        label: 'Order Placed',
-        description: 'We received your order details and reserved stock.',
-      },
-      {
-        key: 'paid',
-        label: 'Payment Confirmed',
-        description: 'Payment has been verified for fulfillment.',
-      },
-      {
-        key: 'processing',
-        label: 'Preparing Shipment',
-        description: 'Our team is inspecting, folding, and packing your pieces.',
-      },
-      {
-        key: 'shipped',
-        label: 'Shipped',
-        description: 'Your parcel has been handed off to the US carrier.',
-      },
-      {
-        key: 'delivered',
-        label: 'Delivered',
-        description: 'Delivered to your US shipping destination.',
-      },
-    ];
-
-    const timeline: OrderTrackingStep[] = isHalted
-      ? [
-          {
-            ...baseSteps[0],
-            state: 'complete',
-            timestamp: order.created_at,
-          },
-          {
-            key: status === 'Cancelled' ? 'cancelled' : 'refunded',
-            label: status === 'Cancelled' ? 'Order Cancelled' : 'Order Refunded',
-            description:
-              status === 'Cancelled'
-                ? 'This order was cancelled before final delivery.'
-                : 'This order has been refunded to the original payment method.',
-            state: 'halted',
-            timestamp: order.updated_at,
-          },
-        ]
-      : baseSteps.map((step, idx) => {
-          let state: OrderTrackingStep['state'] = 'upcoming';
-          if (idx < currentIndex || (status === 'Delivered' && idx === currentIndex)) {
-            state = 'complete';
-          } else if (idx === currentIndex) {
-            state = 'current';
-          }
-          const timestamp =
-            idx === 0
-              ? order.created_at
-              : idx === currentIndex
-                ? order.updated_at
-                : idx < currentIndex
-                  ? order.updated_at
-                  : null;
-          return { ...step, state, timestamp };
-        });
-
-    let estimatedWindow = '5–7 business days after payment confirmation';
-    if (status === 'Paid' || status === 'Processing') {
-      estimatedWindow = 'Packing now — estimated delivery in 4–6 business days';
-    } else if (status === 'Shipped') {
-      estimatedWindow = 'In transit — typically arrives in 2–5 business days';
-    } else if (status === 'Delivered') {
-      estimatedWindow = 'Delivered';
-    } else if (status === 'Cancelled') {
-      estimatedWindow = 'Cancelled';
-    } else if (status === 'Refunded') {
-      estimatedWindow = 'Refunded';
+    let trackingMessage: string | null = syncState?.trackingMessage ?? null;
+    if (!trackingMessage) {
+      if (!hasTrackingNumber) {
+        trackingMessage = TRACKING_PENDING_ASSIGNMENT_MESSAGE;
+      } else if (!providerConfigured && events.length === 0) {
+        trackingMessage = TRACKING_UNAVAILABLE_MESSAGE;
+      } else if (!liveTrackingAvailable && events.length === 0) {
+        trackingMessage = TRACKING_UNAVAILABLE_MESSAGE;
+      } else if (events.length === 0) {
+        trackingMessage = TRACKING_NO_SCANS_MESSAGE;
+      }
     }
 
     return {
@@ -1499,8 +1517,27 @@ async function startServer() {
       totalAmount: Number(order.total_amount),
       currency: 'USD',
       trackingNumber: order.tracking_number,
-      carrier: inferUsCarrier(order.tracking_number),
-      estimatedWindow,
+      carrier:
+        hasTrackingNumber && (carrierLabel || trackingUrl)
+          ? {
+              code: trackingCarrier ?? undefined,
+              name: carrierLabel || 'Carrier',
+              trackingUrl,
+            }
+          : null,
+      trackingCarrier,
+      trackingCarrierLabel: carrierLabel,
+      trackingStatus,
+      trackingStatusLabel: trackingStatus ? getTrackingStatusLabel(trackingStatus) : null,
+      trackingStatusDetail: order.tracking_status_detail ?? null,
+      trackingEvents: events,
+      trackingLatestEvent: latestEvent,
+      trackingEstimatedDelivery: order.tracking_estimated_delivery ?? null,
+      trackingLastSyncedAt: order.tracking_last_synced_at ?? null,
+      trackingSource: order.tracking_source ?? null,
+      liveTrackingAvailable,
+      trackingMessage,
+      estimatedWindow: order.tracking_estimated_delivery ?? '',
       destination: includeFullAddress
         ? {
             city: order.shipping_city,
@@ -1530,7 +1567,7 @@ async function startServer() {
         discountAmount: Number(item.discount_amount),
         lineTotal: Number(item.line_total),
       })),
-      timeline,
+      timeline: [],
       createdAt: order.created_at,
       updatedAt: order.updated_at,
       supportEmail,
@@ -1543,8 +1580,9 @@ async function startServer() {
     order: DbOrder,
     items: DbOrderItem[],
     supportEmail: string,
+    syncState?: { liveTrackingAvailable: boolean; providerConfigured: boolean; trackingMessage?: string | null },
   ): PublicOrderTracking {
-    const full = buildOrderTrackingPayload(order, items, supportEmail, false);
+    const full = buildOrderTrackingPayload(order, items, supportEmail, false, syncState);
     return {
       trackingQuery,
       orderNumber: full.orderNumber,
@@ -1552,6 +1590,18 @@ async function startServer() {
       paymentStatus: full.paymentStatus,
       trackingNumber: full.trackingNumber,
       carrier: full.carrier,
+      trackingCarrier: full.trackingCarrier,
+      trackingCarrierLabel: full.trackingCarrierLabel,
+      trackingStatus: full.trackingStatus,
+      trackingStatusLabel: full.trackingStatusLabel,
+      trackingStatusDetail: full.trackingStatusDetail,
+      trackingEvents: full.trackingEvents,
+      trackingLatestEvent: full.trackingLatestEvent,
+      trackingEstimatedDelivery: full.trackingEstimatedDelivery,
+      trackingLastSyncedAt: full.trackingLastSyncedAt,
+      trackingSource: full.trackingSource,
+      liveTrackingAvailable: full.liveTrackingAvailable,
+      trackingMessage: full.trackingMessage,
       estimatedWindow: full.estimatedWindow,
       destination: {
         city: order.shipping_city,
@@ -1559,11 +1609,66 @@ async function startServer() {
         country: 'US',
       },
       itemCount: items.reduce((sum, item) => sum + Number(item.quantity), 0),
-      timeline: full.timeline,
+      timeline: [],
       createdAt: full.createdAt,
       updatedAt: full.updatedAt,
       supportEmail: full.supportEmail,
       refreshedAt: full.refreshedAt,
+    };
+  }
+
+  async function refreshOrderTrackingIfStale(order: DbOrder): Promise<{
+    order: DbOrder;
+    liveTrackingAvailable: boolean;
+    providerConfigured: boolean;
+    trackingMessage: string | null;
+  }> {
+    const providerConfig = getTrackingProviderConfig(process.env);
+    if (!order.tracking_number || !order.tracking_number.trim()) {
+      return {
+        order,
+        liveTrackingAvailable: providerConfig.configured,
+        providerConfigured: providerConfig.configured,
+        trackingMessage: TRACKING_PENDING_ASSIGNMENT_MESSAGE,
+      };
+    }
+    if (!providerConfig.configured) {
+      return {
+        order,
+        liveTrackingAvailable: false,
+        providerConfigured: false,
+        trackingMessage: TRACKING_UNAVAILABLE_MESSAGE,
+      };
+    }
+    if (!shouldSyncTrackingNow(order.tracking_last_synced_at, order.tracking_status, false)) {
+      return {
+        order,
+        liveTrackingAvailable: true,
+        providerConfigured: true,
+        trackingMessage: null,
+      };
+    }
+    const syncResult = await fetchOrRegisterEasyPostTracker({
+      trackingNumber: order.tracking_number,
+      carrierCode: order.tracking_carrier || 'Other',
+      existingProviderTrackerId: order.tracking_provider_id,
+      env: process.env,
+    });
+    if (syncResult.ok) {
+      const patch = buildTrackingSnapshotDbPatch(syncResult.snapshot);
+      const updated = await updateOrderRecord(order.id, patch).catch(() => null);
+      return {
+        order: updated ?? { ...order, ...patch },
+        liveTrackingAvailable: true,
+        providerConfigured: true,
+        trackingMessage: null,
+      };
+    }
+    return {
+      order,
+      liveTrackingAvailable: false,
+      providerConfigured: true,
+      trackingMessage: TRACKING_UNAVAILABLE_MESSAGE,
     };
   }
 
@@ -1582,22 +1687,33 @@ async function startServer() {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter a valid Tracking ID.' });
       return;
     }
-    const cleanQuery = parsed.data.trackingId.replace(/\s+/g, '').toUpperCase();
+    const cleanQuery = normalizeTrackingNumberInput(parsed.data.trackingId);
     try {
       const found = await findOrderWithItemsByTrackingOrNumber(cleanQuery);
       if (!found) {
         res.status(404).json({
-          error: 'No shipment or order matched that Tracking ID yet. Double-check your ID or check again once your label is generated.',
+          error: 'No shipment matched that Tracking ID. Please double-check the ID and try again.',
         });
         return;
       }
+      const synced = await refreshOrderTrackingIfStale(found.order);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        tracking: buildPublicOrderTrackingPayload(cleanQuery, found.order, found.items, found.supportEmail),
+        tracking: buildPublicOrderTrackingPayload(
+          cleanQuery,
+          synced.order,
+          found.items,
+          found.supportEmail,
+          {
+            liveTrackingAvailable: synced.liveTrackingAvailable,
+            providerConfigured: synced.providerConfigured,
+            trackingMessage: synced.trackingMessage,
+          },
+        ),
       });
     } catch (err) {
       console.error('Public track-by-id POST error:', err);
-      res.status(500).json({ error: 'Unable to load live tracking progress right now.' });
+      res.status(500).json({ error: TRACKING_UNAVAILABLE_MESSAGE });
     }
   });
 
@@ -1608,22 +1724,33 @@ async function startServer() {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter a valid Tracking ID.' });
       return;
     }
-    const cleanQuery = parsed.data.trackingId.replace(/\s+/g, '').toUpperCase();
+    const cleanQuery = normalizeTrackingNumberInput(parsed.data.trackingId);
     try {
       const found = await findOrderWithItemsByTrackingOrNumber(cleanQuery);
       if (!found) {
         res.status(404).json({
-          error: 'No shipment or order matched that Tracking ID yet.',
+          error: 'No shipment matched that Tracking ID. Please double-check the ID and try again.',
         });
         return;
       }
+      const synced = await refreshOrderTrackingIfStale(found.order);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        tracking: buildPublicOrderTrackingPayload(cleanQuery, found.order, found.items, found.supportEmail),
+        tracking: buildPublicOrderTrackingPayload(
+          cleanQuery,
+          synced.order,
+          found.items,
+          found.supportEmail,
+          {
+            liveTrackingAvailable: synced.liveTrackingAvailable,
+            providerConfigured: synced.providerConfigured,
+            trackingMessage: synced.trackingMessage,
+          },
+        ),
       });
     } catch (err) {
       console.error('Public track-by-id GET error:', err);
-      res.status(500).json({ error: 'Unable to load live tracking progress right now.' });
+      res.status(500).json({ error: TRACKING_UNAVAILABLE_MESSAGE });
     }
   });
 
@@ -2271,36 +2398,62 @@ async function startServer() {
       const verifiedEmail =
         data.user.email_confirmed_at && data.user.email ? data.user.email.toLowerCase() : null;
       const rawOrders = await getOrdersForCustomer(data.user.id, verifiedEmail);
-      const orders: CustomerOrderSummary[] = rawOrders.map((order) => ({
-        id: order.id,
-        orderNumber: order.order_number,
-        orderStatus: order.order_status,
-        paymentStatus: order.payment_status,
-        paymentMethod: order.payment_method,
-        totalAmount: Number(order.total_amount),
-        currency: 'USD',
-        itemCount: order.items.reduce((sum, item) => sum + Number(item.quantity), 0),
-        trackingNumber: order.tracking_number,
-        destinationCity: order.shipping_city,
-        destinationState: order.shipping_state,
-        createdAt: order.created_at,
-        updatedAt: order.updated_at,
-        previewImage: order.items[0]?.product_image || null,
-        previewTitle: order.items[0]?.product_title || 'Zebra Creation Order',
-        items: order.items.map((item): CustomerOrderItemSummary => ({
-          id: item.id,
-          productId: item.product_id,
-          variantId: item.variant_id,
-          productTitle: item.product_title,
-          productImage: item.product_image,
-          sku: item.sku,
-          size: item.size,
-          color: item.color,
-          quantity: Number(item.quantity),
-          unitPrice: Number(item.unit_price),
-          lineTotal: Number(item.line_total),
-        })),
-      }));
+      const providerConfigured = getTrackingProviderConfig(process.env).configured;
+      const orders: CustomerOrderSummary[] = rawOrders.map((order) => {
+        const hasTracking = Boolean(order.tracking_number && order.tracking_number.trim());
+        const events = safeTrackingEvents(order.tracking_events);
+        const trackingStatus = hasTracking ? deriveStoredTrackingStatus(order.tracking_status) : null;
+        const trackingCarrier = order.tracking_carrier ?? null;
+        let trackingUnavailableReason: string | null = null;
+        if (!hasTracking) {
+          trackingUnavailableReason = TRACKING_PENDING_ASSIGNMENT_MESSAGE;
+        } else if (!providerConfigured && events.length === 0) {
+          trackingUnavailableReason = TRACKING_UNAVAILABLE_MESSAGE;
+        } else if (events.length === 0 && order.tracking_last_error) {
+          trackingUnavailableReason = TRACKING_UNAVAILABLE_MESSAGE;
+        } else if (events.length === 0) {
+          trackingUnavailableReason = TRACKING_NO_SCANS_MESSAGE;
+        }
+        return {
+          id: order.id,
+          orderNumber: order.order_number,
+          orderStatus: order.order_status,
+          paymentStatus: order.payment_status,
+          paymentMethod: order.payment_method,
+          totalAmount: Number(order.total_amount),
+          currency: 'USD',
+          itemCount: order.items.reduce((sum, item) => sum + Number(item.quantity), 0),
+          trackingNumber: order.tracking_number,
+          trackingAvailable: hasTracking,
+          trackingCarrier,
+          trackingCarrierLabel: getCarrierLabel(trackingCarrier),
+          trackingStatus,
+          trackingStatusLabel: trackingStatus ? getTrackingStatusLabel(trackingStatus) : null,
+          trackingLatestEvent: events[0] ?? null,
+          trackingLastSyncedAt: order.tracking_last_synced_at ?? null,
+          trackingSource: order.tracking_source ?? null,
+          trackingUnavailableReason,
+          destinationCity: order.shipping_city,
+          destinationState: order.shipping_state,
+          createdAt: order.created_at,
+          updatedAt: order.updated_at,
+          previewImage: order.items[0]?.product_image || null,
+          previewTitle: order.items[0]?.product_title || 'Zebra Creation Order',
+          items: order.items.map((item): CustomerOrderItemSummary => ({
+            id: item.id,
+            productId: item.product_id,
+            variantId: item.variant_id,
+            productTitle: item.product_title,
+            productImage: item.product_image,
+            sku: item.sku,
+            size: item.size,
+            color: item.color,
+            quantity: Number(item.quantity),
+            unitPrice: Number(item.unit_price),
+            lineTotal: Number(item.line_total),
+          })),
+        };
+      });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ orders });
     } catch (err) {
@@ -2342,9 +2495,14 @@ async function startServer() {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
+      const synced = await refreshOrderTrackingIfStale(found.order);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        tracking: buildOrderTrackingPayload(found.order, found.items, found.supportEmail, true),
+        tracking: buildOrderTrackingPayload(synced.order, found.items, found.supportEmail, true, {
+          liveTrackingAvailable: synced.liveTrackingAvailable,
+          providerConfigured: synced.providerConfigured,
+          trackingMessage: synced.trackingMessage,
+        }),
       });
     } catch (err) {
       console.error('Customer order track error:', err);
@@ -2724,14 +2882,24 @@ async function startServer() {
 
   app.get('/api/auth/status', async (_req, res) => {
     try {
-      const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
+      const hasEnvEmail = Boolean(process.env.ADMIN_EMAIL?.trim());
+      const hasEnvPassword = Boolean(process.env.ADMIN_PASSWORD?.trim());
+      const hasSessionSecret = Boolean(process.env.SESSION_SECRET?.trim());
+      const envConfigured = hasEnvEmail && hasEnvPassword;
+      const missingSecrets: string[] = [];
+      if (hasEnvPassword && !hasEnvEmail) missingSecrets.push('ADMIN_EMAIL');
+      if (hasEnvEmail && !hasEnvPassword) missingSecrets.push('ADMIN_PASSWORD');
+      if ((hasEnvEmail || hasEnvPassword) && !hasSessionSecret) missingSecrets.push('SESSION_SECRET');
       const hasClaimedAdmin = isSupabaseConfigured() ? false : await hasActiveAdminWithPassword();
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
-        needsSetup: !envConfigured && !hasClaimedAdmin && !isSupabaseAuthConfigured(),
+        needsSetup: !hasEnvPassword && !hasClaimedAdmin && !isSupabaseAuthConfigured(),
         supabaseConfigured: isSupabaseConfigured(),
         supabaseAuthConfigured: isSupabaseAuthConfigured(),
         storageMode: getStorageMode(),
-        envAdminConfigured: envConfigured,
+        envAdminConfigured: envConfigured || hasEnvPassword,
+        sessionSecretConfigured: hasSessionSecret,
+        ...(missingSecrets.length > 0 ? { missingSecrets } : {}),
       });
     } catch (err) {
       console.error('Auth status read error:', err);
@@ -2805,25 +2973,38 @@ async function startServer() {
 
     // 1. Environment-configured admin always takes precedence (strictly locked to AUTHORIZED_ADMIN_EMAIL)
     const envPass = process.env.ADMIN_PASSWORD?.trim();
-    const envEmail = (process.env.ADMIN_EMAIL?.trim() || AUTHORIZED_ADMIN_EMAIL).toLowerCase();
+    const envEmailRaw = process.env.ADMIN_EMAIL?.trim();
     if (envPass) {
+      const envEmail = (envEmailRaw || AUTHORIZED_ADMIN_EMAIL).toLowerCase();
+      if (!isAuthorizedAdminEmail(envEmail)) {
+        res.status(503).json({
+          error: 'Server administrator email configuration does not match the authorized administrator account.',
+          code: 'unauthorized_env_email',
+        });
+        return;
+      }
+      if (!isAuthorizedAdminEmail(email)) {
+        res.status(403).json({
+          error: 'Administrator access is restricted to the authorized store administrator account.',
+          code: 'unauthorized_email',
+        });
+        return;
+      }
       if (safeCompareStrings(email, envEmail) && safeCompareStrings(password, envPass)) {
-        if (!isAuthorizedAdminEmail(envEmail)) {
-          res.status(403).json({
-            error: 'Administrator access is restricted to the authorized store administrator account.',
-          });
-          return;
-        }
         const token = signSessionToken({
           sub: 'env-admin',
           email: AUTHORIZED_ADMIN_EMAIL,
           name: 'Store Administrator',
           role: 'admin',
         });
+        res.setHeader('Cache-Control', 'no-store');
         res.json({ token, admin: { email: AUTHORIZED_ADMIN_EMAIL, name: 'Store Administrator' } });
         return;
       }
-      res.status(401).json({ error: 'Invalid admin credentials.' });
+      res.status(401).json({
+        error: 'Invalid administrator password. Please check your credentials and try again.',
+        code: 'invalid_credentials',
+      });
       return;
     }
 
@@ -4141,50 +4322,68 @@ async function startServer() {
   // Admin Orders Management
   app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
     const state = await readStore();
-    const orders = state.orders.map((o) => ({
-      id: o.id,
-      orderNumber: o.order_number,
-      customerName: o.customer_name,
-      customerEmail: o.customer_email,
-      customerPhone: o.customer_phone,
-      shippingAddress: o.shipping_address,
-      shippingCity: o.shipping_city,
-      shippingState: o.shipping_state,
-      shippingZip: o.shipping_zip,
-      shippingCountry: o.shipping_country,
-      subtotal: o.subtotal,
-      discountTotal: o.discount_total,
-      shippingAmount: o.shipping_amount,
-      taxAmount: o.tax_amount,
-      totalAmount: o.total_amount,
-      currency: o.currency,
-      paymentMethod: o.payment_method,
-      paymentStatus: o.payment_status,
-      orderStatus: o.order_status,
-      paymentReferenceId: o.payment_reference_id,
-      trackingNumber: o.tracking_number,
-      notes: o.notes,
-      items: state.order_items
-        .filter((i) => i.order_id === o.id)
-        .map((i) => ({
-          id: i.id,
-          orderId: i.order_id,
-          productId: i.product_id,
-          variantId: i.variant_id,
-          productTitle: i.product_title,
-          productImage: i.product_image,
-          sku: i.sku,
-          size: i.size,
-          color: i.color,
-          quantity: i.quantity,
-          unitPrice: i.unit_price,
-          discountAmount: i.discount_amount,
-          lineTotal: i.line_total,
-        })),
-      createdAt: o.created_at,
-      updatedAt: o.updated_at,
-    }));
-    res.json({ orders });
+    const orders = state.orders.map((o) => {
+      const events = safeTrackingEvents(o.tracking_events);
+      const trackingStatus = o.tracking_number ? deriveStoredTrackingStatus(o.tracking_status) : null;
+      const trackingCarrier = o.tracking_carrier ?? null;
+      return {
+        id: o.id,
+        orderNumber: o.order_number,
+        customerName: o.customer_name,
+        customerEmail: o.customer_email,
+        customerPhone: o.customer_phone,
+        shippingAddress: o.shipping_address,
+        shippingCity: o.shipping_city,
+        shippingState: o.shipping_state,
+        shippingZip: o.shipping_zip,
+        shippingCountry: o.shipping_country,
+        subtotal: o.subtotal,
+        discountTotal: o.discount_total,
+        shippingAmount: o.shipping_amount,
+        taxAmount: o.tax_amount,
+        totalAmount: o.total_amount,
+        currency: o.currency,
+        paymentMethod: o.payment_method,
+        paymentStatus: o.payment_status,
+        orderStatus: o.order_status,
+        paymentReferenceId: o.payment_reference_id,
+        trackingNumber: o.tracking_number,
+        trackingCarrier,
+        trackingCarrierLabel: getCarrierLabel(trackingCarrier),
+        trackingStatus,
+        trackingStatusLabel: trackingStatus ? getTrackingStatusLabel(trackingStatus) : null,
+        trackingStatusDetail: o.tracking_status_detail ?? null,
+        trackingLatestEvent: events[0] ?? null,
+        trackingEvents: events,
+        trackingEstimatedDelivery: o.tracking_estimated_delivery ?? null,
+        trackingLastSyncedAt: o.tracking_last_synced_at ?? null,
+        trackingSource: o.tracking_source ?? null,
+        trackingError: o.tracking_last_error ?? null,
+        trackingUrl: buildCarrierTrackingUrl(trackingCarrier, o.tracking_number),
+        notes: o.notes,
+        items: state.order_items
+          .filter((i) => i.order_id === o.id)
+          .map((i) => ({
+            id: i.id,
+            orderId: i.order_id,
+            productId: i.product_id,
+            variantId: i.variant_id,
+            productTitle: i.product_title,
+            productImage: i.product_image,
+            sku: i.sku,
+            size: i.size,
+            color: i.color,
+            quantity: i.quantity,
+            unitPrice: i.unit_price,
+            discountAmount: i.discount_amount,
+            lineTotal: i.line_total,
+          })),
+        createdAt: o.created_at,
+        updatedAt: o.updated_at,
+      };
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ orders, trackingProvider: getTrackingProviderConfig(process.env) });
   });
 
   app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
@@ -4193,28 +4392,220 @@ async function startServer() {
         .enum(['Pending', 'Paid', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Refunded'])
         .optional(),
       trackingNumber: z.string().trim().max(120).nullable().optional(),
-      notes: z.string().trim().max(500).optional(),
+      trackingCarrier: z.string().trim().max(80).nullable().optional(),
+      notes: z.string().trim().max(2000).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid order update.' });
       return;
     }
-    const patch: Partial<Pick<DbOrder, 'order_status' | 'payment_status' | 'tracking_number' | 'notes'>> = {};
+
+    const orderId = String(req.params.id);
+    const existing = await findOrderById(orderId);
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const patch: Parameters<typeof updateOrderRecord>[1] = {};
     if (parsed.data.orderStatus) {
       patch.order_status = parsed.data.orderStatus;
       if (parsed.data.orderStatus === 'Refunded') {
         patch.payment_status = 'refunded';
       }
     }
-    if (parsed.data.trackingNumber !== undefined) patch.tracking_number = parsed.data.trackingNumber;
     if (parsed.data.notes !== undefined) patch.notes = parsed.data.notes;
-    const updated = await updateOrderRecord(String(req.params.id), patch);
+
+    let normalizedTrackingNumber: string | null | undefined;
+    let normalizedCarrierCode: string | null | undefined;
+
+    if (parsed.data.trackingNumber !== undefined) {
+      if (parsed.data.trackingNumber === null || parsed.data.trackingNumber === '') {
+        normalizedTrackingNumber = null;
+      } else {
+        const cleaned = normalizeTrackingNumberInput(parsed.data.trackingNumber);
+        if (!isValidTrackingNumber(cleaned)) {
+          res.status(400).json({
+            error: 'Please enter a valid tracking number (6–80 letters, numbers, or hyphens).',
+          });
+          return;
+        }
+        normalizedTrackingNumber = cleaned;
+      }
+    }
+
+    if (parsed.data.trackingCarrier !== undefined) {
+      if (parsed.data.trackingCarrier === null || parsed.data.trackingCarrier === '') {
+        normalizedCarrierCode = null;
+      } else {
+        const resolved = resolveCarrierOption(parsed.data.trackingCarrier);
+        if (!resolved) {
+          res.status(400).json({
+            error: `Please select a supported shipping carrier (${SUPPORTED_CARRIERS.map((c) => c.label).join(', ')}).`,
+          });
+          return;
+        }
+        normalizedCarrierCode = resolved.code;
+      }
+    }
+
+    const finalTrackingNumber =
+      normalizedTrackingNumber !== undefined ? normalizedTrackingNumber : existing.tracking_number;
+    const finalCarrierCode =
+      normalizedCarrierCode !== undefined ? normalizedCarrierCode : existing.tracking_carrier ?? null;
+
+    if (normalizedTrackingNumber && !finalCarrierCode) {
+      res.status(400).json({ error: 'Please select a shipping carrier for this tracking number.' });
+      return;
+    }
+
+    const trackingChanged =
+      normalizedTrackingNumber !== undefined && normalizedTrackingNumber !== existing.tracking_number;
+    const carrierChanged =
+      normalizedCarrierCode !== undefined &&
+      normalizedCarrierCode !== (existing.tracking_carrier ?? null);
+
+    if (normalizedTrackingNumber !== undefined) patch.tracking_number = normalizedTrackingNumber;
+    if (normalizedCarrierCode !== undefined) patch.tracking_carrier = normalizedCarrierCode;
+
+    if (normalizedTrackingNumber === null) {
+      patch.tracking_carrier = null;
+      patch.tracking_status = null;
+      patch.tracking_status_detail = null;
+      patch.tracking_events = [];
+      patch.tracking_estimated_delivery = null;
+      patch.tracking_last_synced_at = null;
+      patch.tracking_source = null;
+      patch.tracking_provider_id = null;
+      patch.tracking_last_error = null;
+    } else if (trackingChanged || carrierChanged) {
+      patch.tracking_status = 'pending';
+      patch.tracking_status_detail = null;
+      patch.tracking_events = [];
+      patch.tracking_estimated_delivery = null;
+      patch.tracking_last_synced_at = null;
+      patch.tracking_source = null;
+      patch.tracking_provider_id = null;
+      patch.tracking_last_error = null;
+    }
+
+    let syncStatus: 'synced' | 'pending' | 'unavailable' | 'skipped' = 'skipped';
+    let syncMessage: string | null = null;
+    const providerConfig = getTrackingProviderConfig(process.env);
+
+    // Never auto-mark order_status as Shipped/Delivered when saving a tracking number.
+    if (finalTrackingNumber && finalCarrierCode && (trackingChanged || carrierChanged)) {
+      if (!providerConfig.configured) {
+        syncStatus = 'unavailable';
+        syncMessage = 'Tracking ID saved. Live tracking sync requires EASYPOST_API_KEY.';
+        patch.tracking_last_error = syncMessage;
+      } else {
+        const result = await fetchOrRegisterEasyPostTracker({
+          trackingNumber: finalTrackingNumber,
+          carrierCode: finalCarrierCode,
+          env: process.env,
+        });
+        if (result.ok) {
+          Object.assign(patch, buildTrackingSnapshotDbPatch(result.snapshot));
+          syncStatus = result.snapshot.events.length > 0 ? 'synced' : 'pending';
+          syncMessage =
+            result.snapshot.events.length > 0
+              ? `Live carrier tracking synced from ${result.snapshot.carrierName}.`
+              : 'Tracking ID registered with carrier provider. Awaiting first carrier scan event.';
+        } else {
+          syncStatus = 'unavailable';
+          syncMessage = result.adminMessage;
+          patch.tracking_last_error = result.adminMessage;
+        }
+      }
+    }
+
+    const updated = await updateOrderRecord(orderId, patch);
     if (!updated) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    res.json({ ok: true, orderStatus: updated.order_status, paymentStatus: updated.payment_status });
+    res.json({
+      ok: true,
+      orderStatus: updated.order_status,
+      paymentStatus: updated.payment_status,
+      trackingNumber: updated.tracking_number,
+      trackingCarrier: updated.tracking_carrier ?? finalCarrierCode ?? null,
+      trackingCarrierLabel: getCarrierLabel(updated.tracking_carrier ?? finalCarrierCode ?? null),
+      trackingStatus: updated.tracking_status ?? null,
+      trackingStatusLabel: updated.tracking_status
+        ? getTrackingStatusLabel(deriveStoredTrackingStatus(updated.tracking_status))
+        : null,
+      trackingLastSyncedAt: updated.tracking_last_synced_at ?? null,
+      trackingSource: updated.tracking_source ?? null,
+      trackingError: updated.tracking_last_error ?? null,
+      syncStatus,
+      syncMessage,
+    });
+  });
+
+  app.post('/api/admin/orders/:id/tracking-sync', requireAdmin, async (req, res) => {
+    const providerConfig = getTrackingProviderConfig(process.env);
+    if (!providerConfig.configured) {
+      res.status(503).json({
+        error: 'Live carrier tracking is not configured. Missing EASYPOST_API_KEY secret.',
+        code: 'tracking_not_configured',
+        missingSecrets: providerConfig.missingSecrets,
+      });
+      return;
+    }
+    const orderId = String(req.params.id);
+    const existing = await findOrderById(orderId);
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!existing.tracking_number || !existing.tracking_number.trim()) {
+      res.status(400).json({ error: 'Assign a shipping carrier and tracking number before syncing.' });
+      return;
+    }
+    if (!shouldSyncTrackingNow(existing.tracking_last_synced_at, existing.tracking_status, false, 30_000)) {
+      res.json({
+        ok: true,
+        cached: true,
+        message: 'Tracking was recently synced. Please wait a moment before refreshing again.',
+        trackingStatus: existing.tracking_status ?? 'pending',
+        trackingLastSyncedAt: existing.tracking_last_synced_at ?? null,
+      });
+      return;
+    }
+    const result = await fetchOrRegisterEasyPostTracker({
+      trackingNumber: existing.tracking_number,
+      carrierCode: existing.tracking_carrier || 'Other',
+      existingProviderTrackerId: existing.tracking_provider_id,
+      env: process.env,
+    });
+    if (!result.ok) {
+      await updateOrderRecord(orderId, { tracking_last_error: result.adminMessage }).catch(() => undefined);
+      res.status(result.code === 'rate_limited' ? 429 : 502).json({
+        error: result.adminMessage,
+        code: result.code,
+      });
+      return;
+    }
+    await updateOrderRecord(orderId, buildTrackingSnapshotDbPatch(result.snapshot));
+    res.json({
+      ok: true,
+      cached: false,
+      trackingNumber: existing.tracking_number,
+      trackingCarrier: result.snapshot.carrierCode,
+      trackingCarrierLabel: getCarrierLabel(result.snapshot.carrierCode),
+      trackingStatus: result.snapshot.status,
+      trackingStatusLabel: getTrackingStatusLabel(result.snapshot.status),
+      trackingStatusDetail: result.snapshot.statusDetail,
+      trackingLatestEvent: result.snapshot.latestEvent,
+      trackingEvents: result.snapshot.events,
+      trackingEstimatedDelivery: result.snapshot.estimatedDelivery,
+      trackingLastSyncedAt: result.snapshot.lastSyncedAt,
+      trackingSource: result.snapshot.source,
+      cooldownMs: DEFAULT_SYNC_COOLDOWN_MS,
+    });
   });
 
   // Admin Store Settings
