@@ -771,3 +771,62 @@ test('evaluateSupabaseAdminAccess enforces verified email, authorized admin emai
 });
 
 
+
+
+test('customer and admin authentication rate limits are isolated and high-volume friendly', async () => {
+  const { default: rateLimit } = await import('express-rate-limit');
+  const { EventEmitter } = await import('node:events');
+  const makeLimiter = (max: number, windowMs: number) =>
+    rateLimit({
+      windowMs,
+      max,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req) => String(req.headers['x-forwarded-for'] || 'test-ip'),
+      handler: (_req, res) => res.status(429).end(),
+      validate: { trustProxy: false },
+    });
+
+  const customerAuth = makeLimiter(120, 15 * 60_000);
+  const adminAuth = makeLimiter(30, 15 * 60_000);
+  const emailSend = makeLimiter(8, 60 * 60_000);
+
+  const call = (limiter: ReturnType<typeof makeLimiter>, ip = 'shared-ip') =>
+    new Promise<number>((resolve) => {
+      const req = Object.assign(new EventEmitter(), {
+        headers: { 'x-forwarded-for': ip },
+        method: 'POST',
+        url: '/test',
+        ip,
+        app: { get: () => false },
+      });
+      const res = {
+        statusCode: 200,
+        headers: {} as Record<string, string>,
+        setHeader(name: string, value: string) { this.headers[name] = value; },
+        getHeader(name: string) { return this.headers[name]; },
+        end() { resolve(this.statusCode); },
+        status(code: number) { this.statusCode = code; return this; },
+      };
+      limiter(req as any, res as any, () => resolve(res.statusCode));
+    });
+
+  try {
+    for (let i = 0; i < 40; i++) {
+      assert.equal(await call(adminAuth), 200);
+    }
+    for (let i = 0; i < 100; i++) {
+      assert.equal(await call(customerAuth), 200);
+    }
+    for (let i = 0; i < 8; i++) {
+      assert.equal(await call(emailSend), 200);
+    }
+    assert.equal(await call(adminAuth), 429);
+    assert.equal(await call(customerAuth), 200);
+    assert.equal(await call(emailSend), 429);
+  } finally {
+    customerAuth.resetKey('shared-ip');
+    adminAuth.resetKey('shared-ip');
+    emailSend.resetKey('shared-ip');
+  }
+});
