@@ -193,18 +193,46 @@ export async function verifyAdminSessionToken(
   }
 }
 
-export async function verifyHmacSha256Hex(
-  rawBody: string,
-  signatureHeader: string | null | undefined,
-  secret: string,
-): Promise<boolean> {
-  if (!signatureHeader || !secret) return false;
-  const cleaned = signatureHeader.trim().replace(/^hmac-sha256-hex=/i, '');
-  if (!/^[a-f0-9]{64}$/i.test(cleaned)) return false;
-  const key = await importHmacKey(secret);
-  const sigBuf = await crypto.subtle.sign('HMAC', key, toArrayBuffer(encoder.encode(rawBody)));
-  const expectedHex = Array.from(new Uint8Array(sigBuf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  return timingSafeEqualStrings(cleaned.toLowerCase(), expectedHex);
+/**
+ * Verifies an EasyPost webhook signature.
+ *
+ * V2 signs: timestamp + uppercase HTTP method + URL path + raw request body.
+ * The concatenation intentionally has no separators. Legacy signatures are
+ * accepted only when the V2 header is absent, for older configured webhooks.
+ */
+export async function verifyEasyPostWebhookSignature(input: {
+  rawBody: string;
+  signatureV2: string | null | undefined;
+  legacySignature?: string | null;
+  timestamp?: string | null;
+  method: string;
+  pathname: string;
+  secret: string;
+}): Promise<boolean> {
+  const { rawBody, signatureV2, legacySignature, timestamp, method, pathname, secret } = input;
+  if (!secret) return false;
+
+  const verify = async (value: string, message: string): Promise<boolean> => {
+    const cleaned = value.trim().replace(/^hmac-sha256-hex=/i, '');
+    if (!/^[a-f0-9]{64}$/i.test(cleaned)) return false;
+    const key = await importHmacKey(secret);
+    const sigBuf = await crypto.subtle.sign('HMAC', key, toArrayBuffer(encoder.encode(message)));
+    const expectedHex = Array.from(new Uint8Array(sigBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return timingSafeEqualStrings(cleaned.toLowerCase(), expectedHex);
+  };
+
+  if (signatureV2) {
+    if (!timestamp || !/^\\d+$/.test(timestamp)) return false;
+    const timestampSeconds = Number(timestamp);
+    if (!Number.isSafeInteger(timestampSeconds)) return false;
+    // Reject stale/replayed requests outside EasyPost's normal retry window.
+    if (Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > 5 * 60) return false;
+    return verify(signatureV2, timestamp + method.toUpperCase() + pathname + rawBody);
+  }
+
+  // Older X-Hmac-Signature integrations sign just the raw JSON body.
+  if (legacySignature) return verify(legacySignature, rawBody);
+  return false;
 }
