@@ -3,7 +3,7 @@ import {
   type EasyPostTrackerResponse,
 } from '../../../shared/tracking.ts';
 import { jsonResponse } from '../../_lib/auth.ts';
-import { verifyHmacSha256Hex } from '../../_lib/crypto.ts';
+import { verifyEasyPostWebhookSignature } from '../../_lib/crypto.ts';
 import type { PagesContext } from '../../_lib/env.ts';
 import {
   fetchOrderByProviderTrackerId,
@@ -27,13 +27,20 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
 
   const rawBody = await context.request.text();
-  const sigHeader =
-    context.request.headers.get('X-Hmac-Signature-V2') ||
-    context.request.headers.get('x-hmac-signature-v2') ||
-    context.request.headers.get('X-Hmac-Signature') ||
-    context.request.headers.get('x-hmac-signature');
+  const signatureV2 = context.request.headers.get('X-Hmac-Signature-V2');
+  const legacySignature = context.request.headers.get('X-Hmac-Signature');
+  const timestamp = context.request.headers.get('X-Timestamp');
+  const requestUrl = new URL(context.request.url);
 
-  const valid = await verifyHmacSha256Hex(rawBody, sigHeader, webhookSecret);
+  const valid = await verifyEasyPostWebhookSignature({
+    rawBody,
+    signatureV2,
+    legacySignature,
+    timestamp,
+    method: context.request.method,
+    pathname: requestUrl.pathname,
+    secret: webhookSecret,
+  });
   if (!valid) {
     return jsonResponse({ error: 'Invalid webhook signature.' }, 401);
   }
