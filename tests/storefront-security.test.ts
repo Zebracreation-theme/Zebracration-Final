@@ -771,3 +771,24 @@ test('evaluateSupabaseAdminAccess enforces verified email, authorized admin emai
 });
 
 
+
+
+test('customer and admin authentication use separate, appropriately sized retry windows', () => {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(source, /const customerAuthLimiter = rateLimit\(\{[\s\S]*?max:\s*120/);
+  assert.match(source, /const customerEmailSendLimiter = rateLimit\(\{[\s\S]*?max:\s*8/);
+  assert.match(source, /const customerVerifyLimiter = rateLimit\(\{[\s\S]*?max:\s*120/);
+  assert.match(source, /const adminLoginLimiter = rateLimit\(\{[\s\S]*?max:\s*30/);
+  assert.match(source, /const adminSetupLimiter = rateLimit\(\{[\s\S]*?max:\s*5/);
+
+  assert.match(source, /\/api\/auth\/customer\/login', customerAuthLimiter/);
+  assert.match(source, /\/api\/auth\/customer\/forgot-password', customerEmailSendLimiter/);
+  assert.match(source, /\/api\/auth\/customer\/verify-otp', customerVerifyLimiter/);
+  assert.match(source, /\/api\/auth\/login', adminLoginLimiter/);
+
+  // The retired shared limiter must not reappear and couple customer/admin retries.
+  assert.doesNotMatch(source, /const authLimiter = rateLimit/);
+  assert.doesNotMatch(source, /\/api\/auth\/customer\/login', authLimiter/);
+  assert.doesNotMatch(source, /\/api\/auth\/login', authLimiter/);
+});
