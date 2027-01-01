@@ -782,19 +782,19 @@ test('customer and admin authentication rate limits are isolated and high-volume
       max,
       standardHeaders: true,
       legacyHeaders: false,
-      keyGenerator: (req) => String(req.headers['x-forwarded-for'] || 'test-ip'),
+      keyGenerator: (req) => String(req.ip || 'test-ip'),
       handler: (_req, res) => res.status(429).end(),
-      validate: { trustProxy: false },
+      validate: { trustProxy: false, keyGeneratorIpFallback: false },
     });
 
   const customerAuth = makeLimiter(120, 15 * 60_000);
   const adminAuth = makeLimiter(30, 15 * 60_000);
   const emailSend = makeLimiter(8, 60 * 60_000);
 
-  const call = (limiter: ReturnType<typeof makeLimiter>, ip = 'shared-ip') =>
+  const call = (limiter: ReturnType<typeof makeLimiter>, ip = '192.0.2.10') =>
     new Promise<number>((resolve) => {
       const req = Object.assign(new EventEmitter(), {
-        headers: { 'x-forwarded-for': ip },
+        headers: {},
         method: 'POST',
         url: '/test',
         ip,
@@ -825,8 +825,8 @@ test('customer and admin authentication rate limits are isolated and high-volume
     assert.equal(await call(customerAuth), 200);
     assert.equal(await call(emailSend), 429);
   } finally {
-    customerAuth.resetKey('shared-ip');
-    adminAuth.resetKey('shared-ip');
-    emailSend.resetKey('shared-ip');
+    customerAuth.resetKey('192.0.2.10');
+    adminAuth.resetKey('192.0.2.10');
+    emailSend.resetKey('192.0.2.10');
   }
 });
