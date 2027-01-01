@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { CheckCircle2, MessageSquarePlus, Star, X } from 'lucide-react';
+import type { ChangeEvent, FormEvent } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  Loader2,
+  MessageSquarePlus,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { storefrontApi } from '../lib/api';
 import type { FitFeedback, ProductReview, ProductReviewSummary } from '../types/store';
 
@@ -8,6 +19,18 @@ interface ProductReviewsSectionProps {
   productId: string;
   productTitle: string;
   onSummaryChange?: (summary: ProductReviewSummary | null) => void;
+}
+
+interface GalleryPhotoItem {
+  url: string;
+  reviewId: string;
+  reviewerName: string;
+  educatorRole: string;
+  rating: number;
+  fitFeedback: FitFeedback | null;
+  title: string;
+  comment: string;
+  createdAt: string;
 }
 
 const RATING_LABELS: Record<number, string> = {
@@ -46,6 +69,7 @@ function createEmptySummary(): ProductReviewSummary {
   return {
     totalReviews: 0,
     averageRating: 0,
+    photoCount: 0,
     breakdown: ([5, 4, 3, 2, 1] as const).map((stars) => ({
       stars,
       count: 0,
@@ -83,6 +107,7 @@ export function ProductReviewsSection({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [starFilter, setStarFilter] = useState<number | null>(null);
+  const [photosOnly, setPhotosOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortOption>('newest');
 
   const [formOpen, setFormOpen] = useState(false);
@@ -93,11 +118,17 @@ export function ProductReviewsSection({
   const [fitFeedback, setFitFeedback] = useState<FitFeedback | null>('true_to_size');
   const [title, setTitle] = useState('');
   const [comment, setComment] = useState('');
+  const [photoUrls, setPhotoUrls] = useState<string[]>([]);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState(false);
 
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const fetchReviews = useCallback(async () => {
     setLoading(true);
@@ -117,10 +148,14 @@ export function ProductReviewsSection({
 
   useEffect(() => {
     setStarFilter(null);
+    setPhotosOnly(false);
     setSortBy('newest');
     setFormOpen(false);
+    setPhotoUrls([]);
+    setPhotoUploadError(null);
     setSubmitSuccess(false);
     setSubmitError(null);
+    setLightboxIndex(null);
     void fetchReviews();
   }, [fetchReviews]);
 
@@ -130,9 +165,59 @@ export function ProductReviewsSection({
     }
   }, [formOpen]);
 
+  const galleryItems = useMemo<GalleryPhotoItem[]>(() => {
+    const items: GalleryPhotoItem[] = [];
+    for (const rev of reviews) {
+      for (const url of rev.photoUrls ?? []) {
+        if (!url) continue;
+        items.push({
+          url,
+          reviewId: rev.id,
+          reviewerName: rev.reviewerName,
+          educatorRole: rev.educatorRole,
+          rating: rev.rating,
+          fitFeedback: rev.fitFeedback,
+          title: rev.title,
+          comment: rev.comment,
+          createdAt: rev.createdAt,
+        });
+      }
+    }
+    return items;
+  }, [reviews]);
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxIndex(null);
+      } else if (e.key === 'ArrowRight') {
+        setLightboxIndex((prev) =>
+          prev === null || galleryItems.length === 0 ? null : (prev + 1) % galleryItems.length,
+        );
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxIndex((prev) =>
+          prev === null || galleryItems.length === 0
+            ? null
+            : (prev - 1 + galleryItems.length) % galleryItems.length,
+        );
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [lightboxIndex, galleryItems.length]);
+
+  const openLightboxForUrl = (url: string) => {
+    const idx = galleryItems.findIndex((g) => g.url === url);
+    if (idx >= 0) setLightboxIndex(idx);
+  };
+
   const filteredAndSorted = useMemo(() => {
-    const filtered =
-      starFilter === null ? reviews : reviews.filter((r) => Math.round(r.rating) === starFilter);
+    const filtered = reviews.filter((r) => {
+      if (starFilter !== null && Math.round(r.rating) !== starFilter) return false;
+      if (photosOnly && (r.photoUrls?.length ?? 0) === 0) return false;
+      return true;
+    });
     const copy = [...filtered];
     if (sortBy === 'highest') {
       copy.sort((a, b) => b.rating - a.rating || b.createdAt.localeCompare(a.createdAt));
@@ -142,12 +227,44 @@ export function ProductReviewsSection({
       copy.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     }
     return copy;
-  }, [reviews, starFilter, sortBy]);
+  }, [reviews, starFilter, photosOnly, sortBy]);
 
   const handleToggleForm = () => {
     setSubmitError(null);
     setSubmitSuccess(false);
     setFormOpen((prev) => !prev);
+  };
+
+  const handlePhotoSelection = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setPhotoUploadError(null);
+    const remainingSlots = 4 - photoUrls.length;
+    if (remainingSlots <= 0) {
+      setPhotoUploadError('You can attach up to 4 photos per review.');
+      return;
+    }
+
+    const batch = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      setPhotoUploadError(`Only ${remainingSlots} more ${remainingSlots === 1 ? 'photo' : 'photos'} can be added (max 4).`);
+    }
+
+    setUploadingPhotos(true);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const file of batch) {
+        const res = await storefrontApi.uploadReviewPhoto(file);
+        uploadedUrls.push(res.url);
+      }
+      setPhotoUrls((prev) => [...prev, ...uploadedUrls].slice(0, 4));
+    } catch (err) {
+      setPhotoUploadError(err instanceof Error ? err.message : 'Unable to upload photo.');
+    } finally {
+      setUploadingPhotos(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -171,6 +288,10 @@ export function ProductReviewsSection({
       setSubmitError('Please share at least a sentence about your experience.');
       return;
     }
+    if (uploadingPhotos) {
+      setSubmitError('Please wait for your photo upload to finish.');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -181,11 +302,13 @@ export function ProductReviewsSection({
         fitFeedback,
         title: title.trim(),
         comment: comment.trim(),
+        photoUrls,
       });
       setSummary(res.summary);
       setReviews(res.reviews);
       onSummaryChange?.(res.summary);
       setStarFilter(null);
+      setPhotosOnly(false);
       setSortBy('newest');
       setReviewerName('');
       setEducatorRole('');
@@ -194,6 +317,8 @@ export function ProductReviewsSection({
       setFitFeedback('true_to_size');
       setTitle('');
       setComment('');
+      setPhotoUrls([]);
+      setPhotoUploadError(null);
       setFormOpen(false);
       setSubmitSuccess(true);
     } catch (err) {
@@ -219,6 +344,8 @@ export function ProductReviewsSection({
     return Math.round(weighted);
   }, [summary.fitSummary]);
 
+  const activeLightbox = lightboxIndex !== null ? galleryItems[lightboxIndex] ?? null : null;
+
   return (
     <section id="product-reviews" className="zc-reviews" aria-labelledby="reviews-heading">
       <div className="zc-reviews__summary-grid">
@@ -239,6 +366,12 @@ export function ProductReviewsSection({
                 <p className="zc-reviews__count">
                   Based on <span className="zc-tabular">{summary.totalReviews}</span>{' '}
                   {summary.totalReviews === 1 ? 'review' : 'reviews'}
+                  {galleryItems.length > 0 && (
+                    <>
+                      {' '}· <span className="zc-tabular">{galleryItems.length}</span>{' '}
+                      {galleryItems.length === 1 ? 'photo' : 'photos'}
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -321,6 +454,51 @@ export function ProductReviewsSection({
           )}
         </div>
       </div>
+
+      {/* Customer Photo Gallery Strip */}
+      {galleryItems.length > 0 && (
+        <div className="zc-review-gallery" aria-label="Customer photo gallery">
+          <div className="zc-review-gallery__head">
+            <div className="zc-review-gallery__title-wrap">
+              <Camera size={16} aria-hidden="true" />
+              <h3 className="zc-review-gallery__title">Customer Photos</h3>
+              <span className="zc-review-gallery__count zc-tabular">
+                {galleryItems.length} {galleryItems.length === 1 ? 'photo' : 'photos'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`zc-reviews__photo-filter ${photosOnly ? 'zc-reviews__photo-filter--active' : ''}`}
+              onClick={() => setPhotosOnly((prev) => !prev)}
+              aria-pressed={photosOnly}
+            >
+              {photosOnly ? 'Showing Photo Reviews' : `With Photos (${summary.photoCount})`}
+            </button>
+          </div>
+
+          <div className="zc-review-gallery__strip">
+            {galleryItems.map((item, idx) => (
+              <button
+                key={`${item.reviewId}-${idx}`}
+                type="button"
+                className="zc-review-gallery__tile"
+                onClick={() => setLightboxIndex(idx)}
+                aria-label={`View customer photo by ${item.reviewerName}, ${item.rating} stars`}
+              >
+                <img
+                  src={item.url}
+                  alt={`${productTitle} worn by ${item.reviewerName}`}
+                  loading="lazy"
+                />
+                <span className="zc-review-gallery__caption">
+                  <span className="zc-tabular">★ {item.rating.toFixed(1)}</span>
+                  {item.fitFeedback && <span> · {FIT_LABEL_MAP[item.fitFeedback]}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {submitSuccess && (
         <div className="zc-alert zc-alert--ok zc-reviews__notice" role="status">
@@ -467,6 +645,65 @@ export function ProductReviewsSection({
             />
           </div>
 
+          {/* Photo Uploader */}
+          <div className="zc-review-upload">
+            <div className="zc-field-label-row">
+              <span className="zc-label">Add Photos (optional, up to 4)</span>
+              <span className="zc-char-count zc-tabular">{photoUrls.length} / 4</span>
+            </div>
+            <p className="zc-review-upload__hint">
+              Share real fit and fabric photos in JPEG, PNG, WebP, or AVIF (max 5 MB each).
+            </p>
+            <div className="zc-review-upload__grid">
+              {photoUrls.map((url, idx) => (
+                <div key={`${url}-${idx}`} className="zc-review-upload__thumb">
+                  <img src={url} alt={`Uploaded review preview ${idx + 1}`} />
+                  <button
+                    type="button"
+                    className="zc-review-upload__remove"
+                    aria-label={`Remove photo ${idx + 1}`}
+                    onClick={() => setPhotoUrls((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+              {photoUrls.length < 4 && (
+                <button
+                  type="button"
+                  className="zc-review-upload__add"
+                  disabled={uploadingPhotos || submitting}
+                  onClick={() => photoInputRef.current?.click()}
+                >
+                  {uploadingPhotos ? (
+                    <>
+                      <Loader2 size={18} className="zc-spin" aria-hidden="true" />
+                      <span>Uploading...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ImagePlus size={18} aria-hidden="true" />
+                      <span>Add Photo</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/avif"
+              multiple
+              hidden
+              onChange={handlePhotoSelection}
+            />
+            {photoUploadError && (
+              <p className="zc-alert zc-alert--error" style={{ marginTop: 10 }} role="alert">
+                {photoUploadError}
+              </p>
+            )}
+          </div>
+
           {submitError && (
             <div className="zc-alert zc-alert--error" role="alert">
               {submitError}
@@ -474,7 +711,7 @@ export function ProductReviewsSection({
           )}
 
           <div className="zc-review-form__actions">
-            <button type="submit" className="zc-btn" disabled={submitting}>
+            <button type="submit" className="zc-btn" disabled={submitting || uploadingPhotos}>
               {submitting ? 'Publishing...' : 'Submit Review'}
             </button>
             <button
@@ -517,20 +754,28 @@ export function ProductReviewsSection({
                   <strong className="zc-tabular">{reviews.length}</strong>{' '}
                   {reviews.length === 1 ? 'review' : 'reviews'}
                 </span>
-                {starFilter !== null && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {starFilter} {starFilter === 1 ? 'star' : 'stars'}
-                    </span>
-                    <button
-                      type="button"
-                      className="zc-reviews__clear-filter"
-                      onClick={() => setStarFilter(null)}
-                    >
-                      Clear filter
-                    </button>
-                  </>
+                {summary.photoCount > 0 && (
+                  <button
+                    type="button"
+                    className={`zc-reviews__photo-filter ${photosOnly ? 'zc-reviews__photo-filter--active' : ''}`}
+                    onClick={() => setPhotosOnly((prev) => !prev)}
+                    aria-pressed={photosOnly}
+                  >
+                    <Camera size={13} aria-hidden="true" />
+                    <span>With Photos ({summary.photoCount})</span>
+                  </button>
+                )}
+                {(starFilter !== null || photosOnly) && (
+                  <button
+                    type="button"
+                    className="zc-reviews__clear-filter"
+                    onClick={() => {
+                      setStarFilter(null);
+                      setPhotosOnly(false);
+                    }}
+                  >
+                    Clear filters
+                  </button>
                 )}
               </div>
 
@@ -550,11 +795,14 @@ export function ProductReviewsSection({
 
             {filteredAndSorted.length === 0 ? (
               <p className="zc-reviews__status">
-                No reviews match {starFilter} {starFilter === 1 ? 'star' : 'stars'}.{' '}
+                No reviews match the active filters.{' '}
                 <button
                   type="button"
                   className="zc-reviews__clear-filter"
-                  onClick={() => setStarFilter(null)}
+                  onClick={() => {
+                    setStarFilter(null);
+                    setPhotosOnly(false);
+                  }}
                 >
                   Show all reviews
                 </button>
@@ -588,6 +836,26 @@ export function ProductReviewsSection({
 
                     <p className="zc-review-item__comment">{review.comment}</p>
 
+                    {(review.photoUrls?.length ?? 0) > 0 && (
+                      <div className="zc-review-item__photos">
+                        {review.photoUrls.map((url, idx) => (
+                          <button
+                            key={`${review.id}-photo-${idx}`}
+                            type="button"
+                            className="zc-review-item__photo-btn"
+                            onClick={() => openLightboxForUrl(url)}
+                            aria-label={`Open review photo ${idx + 1} by ${review.reviewerName}`}
+                          >
+                            <img
+                              src={url}
+                              alt={`Customer review photo ${idx + 1} for ${productTitle}`}
+                              loading="lazy"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {review.fitFeedback && (
                       <p className="zc-review-item__fit">
                         Fit feedback: <strong>{FIT_LABEL_MAP[review.fitFeedback]}</strong>
@@ -600,6 +868,79 @@ export function ProductReviewsSection({
           </>
         )}
       </div>
+
+      {/* Customer Photo Lightbox Modal */}
+      {activeLightbox && lightboxIndex !== null && (
+        <div
+          className="zc-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer review photo details"
+          onClick={() => setLightboxIndex(null)}
+        >
+          <div className="zc-lightbox" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="zc-lightbox__close"
+              aria-label="Close photo preview"
+              onClick={() => setLightboxIndex(null)}
+            >
+              <X size={20} />
+            </button>
+
+            <div className="zc-lightbox__media">
+              <img
+                src={activeLightbox.url}
+                alt={`${productTitle} customer photo by ${activeLightbox.reviewerName}`}
+              />
+              {galleryItems.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="zc-lightbox__nav zc-lightbox__nav--prev"
+                    aria-label="Previous customer photo"
+                    onClick={() =>
+                      setLightboxIndex((lightboxIndex - 1 + galleryItems.length) % galleryItems.length)
+                    }
+                  >
+                    <ChevronLeft size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    className="zc-lightbox__nav zc-lightbox__nav--next"
+                    aria-label="Next customer photo"
+                    onClick={() => setLightboxIndex((lightboxIndex + 1) % galleryItems.length)}
+                  >
+                    <ChevronRight size={20} />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="zc-lightbox__details">
+              <div className="zc-lightbox__counter zc-tabular">
+                Photo {lightboxIndex + 1} of {galleryItems.length}
+              </div>
+              <StarRow rating={activeLightbox.rating} size={15} />
+              <h3 className="zc-heading zc-lightbox__title">{activeLightbox.title}</h3>
+              <p className="zc-lightbox__meta">
+                <strong>{activeLightbox.reviewerName}</strong>
+                {activeLightbox.educatorRole && <> · {activeLightbox.educatorRole}</>}
+                {' · '}
+                <time dateTime={activeLightbox.createdAt}>
+                  {formatReviewDate(activeLightbox.createdAt)}
+                </time>
+              </p>
+              {activeLightbox.fitFeedback && (
+                <p className="zc-lightbox__fit">
+                  Fit feedback: <strong>{FIT_LABEL_MAP[activeLightbox.fitFeedback]}</strong>
+                </p>
+              )}
+              <p className="zc-lightbox__comment">{activeLightbox.comment}</p>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

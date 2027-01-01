@@ -8,6 +8,7 @@ import type {
   DbCategory,
   DbContactMessage,
   DbCustomer,
+  DbCustomerAddress,
   DbDiscountRule,
   DbHomeContent,
   DbInventory,
@@ -181,6 +182,7 @@ async function ensureLocalState(): Promise<LocalStoreState> {
         active_season_region: parsed.store_settings?.active_season_region ?? seed.store_settings.active_season_region,
       },
       product_reviews: Array.isArray(parsed.product_reviews) ? parsed.product_reviews : [],
+      customer_addresses: Array.isArray(parsed.customer_addresses) ? parsed.customer_addresses : [],
       promo_codes: Array.isArray(parsed.promo_codes) ? parsed.promo_codes : [],
       bts_matrix: Array.isArray(parsed.bts_matrix) && parsed.bts_matrix.length > 0 ? parsed.bts_matrix : seed.bts_matrix,
       home_content: parsed.home_content ? { ...seed.home_content!, ...parsed.home_content } : seed.home_content,
@@ -251,11 +253,23 @@ export async function readStore(): Promise<LocalStoreState> {
       sb.from('contact_messages').select('*').order('created_at', { ascending: false }),
       sb
         .from('product_reviews')
-        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, photo_urls, verified_purchase, created_at')
         .order('created_at', { ascending: false })
         .limit(500),
       sb.from('promo_codes').select('*').order('created_at', { ascending: false }),
     ]);
+
+    let finalReviewsRes = reviewsRes;
+    if (
+      reviewsRes.error &&
+      (reviewsRes.error.code === '42703' || reviewsRes.error.code === 'PGRST204')
+    ) {
+      finalReviewsRes = (await sb
+        .from('product_reviews')
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .order('created_at', { ascending: false })
+        .limit(500)) as typeof reviewsRes;
+    }
 
     // Strict error checking — never silently fall back to empty arrays or seed data on DB failures
     assertNoDbError('categories', categoriesRes.error);
@@ -272,8 +286,12 @@ export async function readStore(): Promise<LocalStoreState> {
     assertNoDbError('admins', adminsRes.error);
     assertNoDbError('newsletter_subscribers', newsletterRes.error);
     assertNoDbError('contact_messages', contactRes.error);
-    if (reviewsRes.error && reviewsRes.error.code !== '42P01' && reviewsRes.error.code !== 'PGRST205') {
-      assertNoDbError('product_reviews', reviewsRes.error);
+    if (
+      finalReviewsRes.error &&
+      finalReviewsRes.error.code !== '42P01' &&
+      finalReviewsRes.error.code !== 'PGRST205'
+    ) {
+      assertNoDbError('product_reviews', finalReviewsRes.error);
     }
     if (promosRes.error && promosRes.error.code !== '42P01' && promosRes.error.code !== 'PGRST205') {
       assertNoDbError('promo_codes', promosRes.error);
@@ -308,9 +326,10 @@ export async function readStore(): Promise<LocalStoreState> {
         : { ...DEFAULT_STORE_SETTINGS },
       newsletter_subscribers: (newsletterRes.data ?? []) as DbNewsletterSubscriber[],
       contact_messages: (contactRes.data ?? []) as DbContactMessage[],
-      product_reviews: ((reviewsRes.error ? [] : reviewsRes.data ?? []) as DbProductReview[]).map((r) => ({
+      product_reviews: ((finalReviewsRes.error ? [] : finalReviewsRes.data ?? []) as DbProductReview[]).map((r) => ({
         ...r,
         rating: Number(r.rating),
+        photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls : [],
         verified_purchase: Boolean(r.verified_purchase),
       })),
       promo_codes: ((promosRes.error ? [] : promosRes.data ?? []) as DbPromoCode[]).map(normalizePromoCode),
@@ -1076,6 +1095,55 @@ export async function findOrderWithItemsByNumber(
   };
 }
 
+export async function findOrderWithItemsByTrackingOrNumber(
+  query: string,
+): Promise<{ order: DbOrder; items: DbOrderItem[]; supportEmail: string } | null> {
+  const compact = query.trim().replace(/\s+/g, '').toUpperCase();
+  if (!compact || !/^[A-Z0-9-]+$/.test(compact)) return null;
+  if (!compact.startsWith('ZC-') && compact.length < 6) return null;
+  if (compact.startsWith('ZC-') && compact.length < 6) return null;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const [byTrackingRes, settingsRes] = await Promise.all([
+      sb.from('orders').select('*').ilike('tracking_number', compact).limit(1).maybeSingle(),
+      sb.from('store_settings').select('support_email').eq('id', 'default').maybeSingle(),
+    ]);
+    assertNoDbError('orders (lookup by tracking_number)', byTrackingRes.error);
+    assertNoDbError('store_settings (support email)', settingsRes.error);
+
+    let matchedRow = byTrackingRes.data as DbOrder | null;
+    if (!matchedRow) {
+      const byNumberRes = await sb.from('orders').select('*').eq('order_number', compact).maybeSingle();
+      assertNoDbError('orders (lookup by order_number)', byNumberRes.error);
+      matchedRow = (byNumberRes.data as DbOrder | null) ?? null;
+    }
+    if (!matchedRow) return null;
+
+    const order = normalizeOrder(matchedRow);
+    const itemsRes = await sb.from('order_items').select('*').eq('order_id', order.id);
+    assertNoDbError('order_items (tracking lookup)', itemsRes.error);
+    const items = ((itemsRes.data ?? []) as DbOrderItem[]).map(normalizeOrderItem);
+    const supportEmail =
+      (settingsRes.data as { support_email?: string } | null)?.support_email ||
+      DEFAULT_STORE_SETTINGS.support_email;
+    return { order, items, supportEmail };
+  }
+
+  const state = await ensureLocalState();
+  const byTracking = state.orders.find(
+    (o) => Boolean(o.tracking_number) && o.tracking_number!.replace(/\s+/g, '').toUpperCase() === compact,
+  );
+  const order = byTracking ?? state.orders.find((o) => o.order_number.toUpperCase() === compact);
+  if (!order) return null;
+  const items = state.order_items.filter((i) => i.order_id === order.id).map(normalizeOrderItem);
+  return {
+    order: normalizeOrder(order),
+    items,
+    supportEmail: state.store_settings.support_email || DEFAULT_STORE_SETTINGS.support_email,
+  };
+}
+
 export async function findPublishedProductById(productId: string): Promise<DbProduct | null> {
   const cleanId = productId.trim();
   if (!cleanId) return null;
@@ -1121,19 +1189,28 @@ export async function getProductReviews(productId: string): Promise<DbProductRev
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb
+    let res = await sb
       .from('product_reviews')
-      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, photo_urls, verified_purchase, created_at')
       .eq('product_id', cleanId)
       .order('created_at', { ascending: false })
       .limit(200);
-    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+      res = (await sb
+        .from('product_reviews')
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .eq('product_id', cleanId)
+        .order('created_at', { ascending: false })
+        .limit(200)) as typeof res;
+    }
+    if (res.error && (res.error.code === '42P01' || res.error.code === 'PGRST205')) {
       return [];
     }
-    assertNoDbError('product_reviews (list)', error);
-    return ((data ?? []) as DbProductReview[]).map((r) => ({
+    assertNoDbError('product_reviews (list)', res.error);
+    return ((res.data ?? []) as DbProductReview[]).map((r) => ({
       ...r,
       rating: Number(r.rating),
+      photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls : [],
       verified_purchase: Boolean(r.verified_purchase),
     }));
   }
@@ -1142,6 +1219,7 @@ export async function getProductReviews(productId: string): Promise<DbProductRev
   const list = Array.isArray(state.product_reviews) ? state.product_reviews : [];
   return list
     .filter((r) => r.product_id === cleanId)
+    .map((r) => ({ ...r, photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls : [] }))
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
 
@@ -1182,10 +1260,11 @@ export async function createProductReview(
   input: Omit<DbProductReview, 'id' | 'created_at'>,
 ): Promise<DbProductReview> {
   const createdAt = new Date().toISOString();
+  const safePhotos = Array.isArray(input.photo_urls) ? input.photo_urls : [];
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb
+    let res = await sb
       .from('product_reviews')
       .insert({
         product_id: input.product_id,
@@ -1195,22 +1274,44 @@ export async function createProductReview(
         fit_feedback: input.fit_feedback,
         title: input.title,
         comment: input.comment,
+        photo_urls: safePhotos,
         verified_purchase: input.verified_purchase,
         created_at: createdAt,
       })
-      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, photo_urls, verified_purchase, created_at')
       .single();
-    assertNoDbError('product_reviews (insert)', error);
-    const row = data as DbProductReview;
+
+    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+      res = (await sb
+        .from('product_reviews')
+        .insert({
+          product_id: input.product_id,
+          reviewer_name: input.reviewer_name,
+          educator_role: input.educator_role,
+          rating: input.rating,
+          fit_feedback: input.fit_feedback,
+          title: input.title,
+          comment: input.comment,
+          verified_purchase: input.verified_purchase,
+          created_at: createdAt,
+        })
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .single()) as typeof res;
+    }
+
+    assertNoDbError('product_reviews (insert)', res.error);
+    const row = res.data as DbProductReview;
     return {
       ...row,
       rating: Number(row.rating),
+      photo_urls: Array.isArray(row.photo_urls) ? row.photo_urls : safePhotos,
       verified_purchase: Boolean(row.verified_purchase),
     };
   }
 
   const record: DbProductReview = {
     ...input,
+    photo_urls: safePhotos,
     id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     created_at: createdAt,
   };
@@ -1226,26 +1327,34 @@ export async function createProductReview(
 export async function getAllProductReviews(): Promise<DbProductReview[]> {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin()!;
-    const { data, error } = await sb
+    let res = await sb
       .from('product_reviews')
-      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+      .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, photo_urls, verified_purchase, created_at')
       .order('created_at', { ascending: false })
       .limit(500);
-    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+    if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+      res = (await sb
+        .from('product_reviews')
+        .select('id, product_id, reviewer_name, educator_role, rating, fit_feedback, title, comment, verified_purchase, created_at')
+        .order('created_at', { ascending: false })
+        .limit(500)) as typeof res;
+    }
+    if (res.error && (res.error.code === '42P01' || res.error.code === 'PGRST205')) {
       return [];
     }
-    assertNoDbError('product_reviews (admin list)', error);
-    return ((data ?? []) as DbProductReview[]).map((r) => ({
+    assertNoDbError('product_reviews (admin list)', res.error);
+    return ((res.data ?? []) as DbProductReview[]).map((r) => ({
       ...r,
       rating: Number(r.rating),
+      photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls : [],
       verified_purchase: Boolean(r.verified_purchase),
     }));
   }
   const state = await ensureLocalState();
   const list = Array.isArray(state.product_reviews) ? state.product_reviews : [];
-  return [...list].sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-  );
+  return [...list]
+    .map((r) => ({ ...r, photo_urls: Array.isArray(r.photo_urls) ? r.photo_urls : [] }))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
 
 export async function deleteProductReviewById(id: string): Promise<boolean> {
@@ -1385,7 +1494,9 @@ export async function uploadMediaAsset(params: {
   buffer: Buffer;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif';
   fileName: string;
+  folder?: 'catalog' | 'reviews';
 }): Promise<{ url: string; storage: 'supabase' | 'local' }> {
+  const folder = params.folder === 'reviews' ? 'reviews' : 'catalog';
   const extByMime: Record<typeof params.mimeType, string> = {
     'image/jpeg': 'jpg',
     'image/png': 'png',
@@ -1398,7 +1509,7 @@ export async function uploadMediaAsset(params: {
     .replace(/[^a-z0-9-_]/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 48) || 'product';
+    .slice(0, 48) || (folder === 'reviews' ? 'review' : 'product');
   const uniqueName = `${baseStem}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${extByMime[params.mimeType]}`;
 
   if (isSupabaseConfigured()) {
@@ -1414,7 +1525,7 @@ export async function uploadMediaAsset(params: {
         throw new Error(`Unable to initialize media storage bucket: ${createErr.message}`);
       }
     }
-    const objectPath = `catalog/${uniqueName}`;
+    const objectPath = `${folder}/${uniqueName}`;
     const { error: uploadErr } = await sb.storage
       .from(PRODUCT_MEDIA_BUCKET)
       .upload(objectPath, params.buffer, {
@@ -1432,10 +1543,228 @@ export async function uploadMediaAsset(params: {
     return { url: urlData.publicUrl, storage: 'supabase' };
   }
 
-  const uploadDir = path.resolve(process.cwd(), 'src/assets/images/uploads');
+  const subDir = folder === 'reviews' ? 'uploads/reviews' : 'uploads';
+  const uploadDir = path.resolve(process.cwd(), 'src/assets/images', subDir);
   await fs.mkdir(uploadDir, { recursive: true });
   await fs.writeFile(path.join(uploadDir, uniqueName), params.buffer);
-  return { url: `/media/uploads/${uniqueName}`, storage: 'local' };
+  return { url: `/media/${subDir}/${uniqueName}`, storage: 'local' };
+}
+
+export async function getCustomerAddresses(userId: string): Promise<DbCustomerAddress[]> {
+  if (!userId) return [];
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data, error } = await sb
+      .from('customer_addresses')
+      .select('*')
+      .eq('user_id', userId)
+      .order('is_default', { ascending: false })
+      .order('updated_at', { ascending: false });
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      return [];
+    }
+    assertNoDbError('customer_addresses (list)', error);
+    return (data ?? []) as DbCustomerAddress[];
+  }
+  const state = await ensureLocalState();
+  const list = Array.isArray(state.customer_addresses) ? state.customer_addresses : [];
+  return list
+    .filter((a) => a.user_id === userId)
+    .sort((a, b) => {
+      if (a.is_default !== b.is_default) return a.is_default ? -1 : 1;
+      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+    });
+}
+
+export async function saveCustomerAddress(
+  userId: string,
+  input: {
+    id?: string;
+    label: string;
+    full_name: string;
+    phone: string;
+    address: string;
+    city: string;
+    state: string;
+    zip: string;
+    is_default: boolean;
+  },
+): Promise<DbCustomerAddress> {
+  const now = new Date().toISOString();
+  const normalizedState = input.state.trim().toUpperCase();
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const existing = await getCustomerAddresses(userId);
+    const matchingId = input.id?.trim();
+    const editingExisting = matchingId ? existing.find((a) => a.id === matchingId) : undefined;
+    if (!editingExisting && existing.length >= 10) {
+      throw new Error('You can store up to 10 shipping addresses per account.');
+    }
+    const shouldBeDefault = input.is_default || existing.length === 0;
+    const recordId = editingExisting?.id || `addr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    if (shouldBeDefault) {
+      await sb.from('customer_addresses').update({ is_default: false, updated_at: now }).eq('user_id', userId);
+    }
+
+    const rowPayload = {
+      id: recordId,
+      user_id: userId,
+      label: input.label.trim() || 'Home',
+      full_name: input.full_name.trim(),
+      phone: input.phone.trim(),
+      address: input.address.trim(),
+      city: input.city.trim(),
+      state: normalizedState,
+      zip: input.zip.trim(),
+      is_default: shouldBeDefault,
+      updated_at: now,
+      ...(editingExisting ? {} : { created_at: now }),
+    };
+
+    const { data, error } = editingExisting
+      ? await sb
+          .from('customer_addresses')
+          .update(rowPayload)
+          .eq('id', recordId)
+          .eq('user_id', userId)
+          .select('*')
+          .single()
+      : await sb.from('customer_addresses').insert(rowPayload).select('*').single();
+
+    assertNoDbError('customer_addresses (save)', error);
+    return data as DbCustomerAddress;
+  }
+
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.customer_addresses)) {
+      state.customer_addresses = [];
+    }
+    const existing = state.customer_addresses.filter((a) => a.user_id === userId);
+    const matchingIdx = input.id
+      ? state.customer_addresses.findIndex((a) => a.id === input.id && a.user_id === userId)
+      : -1;
+    if (matchingIdx < 0 && existing.length >= 10) {
+      throw new Error('You can store up to 10 shipping addresses per account.');
+    }
+    const shouldBeDefault = input.is_default || existing.length === 0;
+    if (shouldBeDefault) {
+      for (const item of state.customer_addresses) {
+        if (item.user_id === userId) item.is_default = false;
+      }
+    }
+    const record: DbCustomerAddress = {
+      id: matchingIdx >= 0 ? state.customer_addresses[matchingIdx].id : `addr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      user_id: userId,
+      label: input.label.trim() || 'Home',
+      full_name: input.full_name.trim(),
+      phone: input.phone.trim(),
+      address: input.address.trim(),
+      city: input.city.trim(),
+      state: normalizedState,
+      zip: input.zip.trim(),
+      is_default: shouldBeDefault,
+      created_at: matchingIdx >= 0 ? state.customer_addresses[matchingIdx].created_at : now,
+      updated_at: now,
+    };
+    if (matchingIdx >= 0) {
+      state.customer_addresses[matchingIdx] = record;
+    } else {
+      state.customer_addresses.unshift(record);
+    }
+    return record;
+  });
+}
+
+export async function setDefaultCustomerAddress(
+  userId: string,
+  addressId: string,
+): Promise<DbCustomerAddress | null> {
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data: target, error: findErr } = await sb
+      .from('customer_addresses')
+      .select('*')
+      .eq('id', addressId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    assertNoDbError('customer_addresses (find default target)', findErr);
+    if (!target) return null;
+
+    const { error: resetErr } = await sb
+      .from('customer_addresses')
+      .update({ is_default: false, updated_at: now })
+      .eq('user_id', userId);
+    assertNoDbError('customer_addresses (reset defaults)', resetErr);
+
+    const { data: updated, error: setErr } = await sb
+      .from('customer_addresses')
+      .update({ is_default: true, updated_at: now })
+      .eq('id', addressId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+    assertNoDbError('customer_addresses (set default)', setErr);
+    return updated as DbCustomerAddress;
+  }
+
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.customer_addresses)) return null;
+    const target = state.customer_addresses.find((a) => a.id === addressId && a.user_id === userId);
+    if (!target) return null;
+    for (const item of state.customer_addresses) {
+      if (item.user_id === userId) {
+        item.is_default = item.id === addressId;
+        item.updated_at = now;
+      }
+    }
+    return target;
+  });
+}
+
+export async function deleteCustomerAddress(userId: string, addressId: string): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin()!;
+    const { data: existing, error: findErr } = await sb
+      .from('customer_addresses')
+      .select('id, is_default')
+      .eq('id', addressId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    assertNoDbError('customer_addresses (delete lookup)', findErr);
+    if (!existing) return false;
+
+    const { error: delErr } = await sb
+      .from('customer_addresses')
+      .delete()
+      .eq('id', addressId)
+      .eq('user_id', userId);
+    assertNoDbError('customer_addresses (delete)', delErr);
+
+    if ((existing as { is_default?: boolean }).is_default) {
+      const remaining = await getCustomerAddresses(userId);
+      if (remaining[0]) {
+        await setDefaultCustomerAddress(userId, remaining[0].id);
+      }
+    }
+    return true;
+  }
+
+  return withStoreLock((state) => {
+    if (!Array.isArray(state.customer_addresses)) return false;
+    const target = state.customer_addresses.find((a) => a.id === addressId && a.user_id === userId);
+    if (!target) return false;
+    state.customer_addresses = state.customer_addresses.filter(
+      (a) => !(a.id === addressId && a.user_id === userId),
+    );
+    if (target.is_default) {
+      const next = state.customer_addresses.find((a) => a.user_id === userId);
+      if (next) next.is_default = true;
+    }
+    return true;
+  });
 }
 
 export async function saveHomeContent(content: DbHomeContent): Promise<DbHomeContent> {

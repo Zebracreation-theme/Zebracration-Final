@@ -1,10 +1,26 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, CreditCard, Lock, ShieldCheck, Wallet } from 'lucide-react';
-import { storefrontApi } from '../lib/api';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  CreditCard,
+  Lock,
+  MapPin,
+  ShieldCheck,
+  ShoppingBag,
+  Wallet,
+} from 'lucide-react';
+import { customerApi, storefrontApi } from '../lib/api';
 import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
 import { PaymentMethodsStrip } from './PaymentMethodsStrip';
-import type { CartItem, CheckoutQuote, CustomerUser, PaymentMethod } from '../types/store';
+import type {
+  CartItem,
+  CheckoutQuote,
+  CustomerUser,
+  PaymentMethod,
+  SavedAddress,
+} from '../types/store';
 
 interface CheckoutViewProps {
   cart: CartItem[];
@@ -52,6 +68,12 @@ export function CheckoutView({
   const [notes, setNotes] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('paypal');
 
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [saveAddress, setSaveAddress] = useState(Boolean(customerUser));
+  const [addressLabel, setAddressLabel] = useState('Home');
+  const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
+
   const [quote, setQuote] = useState<CheckoutQuote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(true);
   const [promoInput, setPromoInput] = useState('');
@@ -70,6 +92,50 @@ export function CheckoutView({
     orderNumber: string;
     message: string;
   } | null>(null);
+
+  const applySavedAddress = (saved: SavedAddress) => {
+    setSelectedAddressId(saved.id);
+    setFullName(saved.fullName);
+    if (saved.phone) setPhone(saved.phone);
+    setAddress(saved.address);
+    setCity(saved.city);
+    setStateCode(saved.state);
+    setZip(saved.zip);
+    setSaveAddress(false);
+  };
+
+  useEffect(() => {
+    if (customerUser?.email && !email) setEmail(customerUser.email);
+    if (customerUser?.fullName && !fullName) setFullName(customerUser.fullName);
+    if (!customerUser) {
+      setSavedAddresses([]);
+      setSelectedAddressId(null);
+      setSaveAddress(false);
+      return;
+    }
+    let active = true;
+    customerApi
+      .getAddresses()
+      .then((res) => {
+        if (!active) return;
+        const list = res.addresses ?? [];
+        setSavedAddresses(list);
+        const preferred = list.find((a) => a.isDefault) ?? list[0];
+        if (preferred && !address && !city && !zip) {
+          applySavedAddress(preferred);
+        } else if (list.length === 0) {
+          setSaveAddress(true);
+        }
+      })
+      .catch(() => {
+        if (active) setSavedAddresses([]);
+      });
+    return () => {
+      active = false;
+    };
+    // Only auto-hydrate saved addresses when customer session changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerUser?.id]);
 
   useEffect(() => {
     let active = true;
@@ -129,6 +195,8 @@ export function CheckoutView({
         paymentMethod,
         notes: notes.trim(),
         promoCode: quote?.appliedPromoCode || undefined,
+        saveAddress: Boolean(customerUser && saveAddress && !selectedAddressId),
+        addressLabel: addressLabel.trim() || 'Home',
       });
 
       if (result.redirectUrl) {
@@ -177,30 +245,138 @@ export function CheckoutView({
     );
   }
 
+  const totalItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
   return (
-    <section className="zc-section zc-scheme-paper">
+    <section className="zc-section zc-scheme-paper zc-checkout-section">
       <div className="zc-container">
         <button
           type="button"
           className="zc-btn zc-btn--text"
-          style={{ marginBottom: 24 }}
+          style={{ marginBottom: 20 }}
           onClick={onBack}
         >
           <ArrowLeft size={16} /> Back to Store
         </button>
 
-        <div style={{ marginBottom: 28 }}>
+        <div style={{ marginBottom: 24 }}>
           <p className="zc-eyebrow">United States Checkout · USD ($)</p>
-          <h1 className="zc-heading" style={{ fontSize: 'clamp(2rem, 3.6vw, 2.9rem)', marginTop: 8 }}>
+          <h1 className="zc-heading" style={{ fontSize: 'clamp(1.9rem, 3.6vw, 2.85rem)', marginTop: 8 }}>
             Complete Your Order
           </h1>
         </div>
 
+        {/* Collapsible Mobile Order Summary Accordion */}
+        <div className="zc-checkout-mobile-summary">
+          <button
+            type="button"
+            className="zc-checkout-mobile-summary__toggle"
+            onClick={() => setMobileSummaryOpen((prev) => !prev)}
+            aria-expanded={mobileSummaryOpen}
+          >
+            <span className="zc-checkout-mobile-summary__left">
+              <ShoppingBag size={16} aria-hidden="true" />
+              <span>
+                {mobileSummaryOpen ? 'Hide' : 'Show'} Order Summary ({totalItemCount}{' '}
+                {totalItemCount === 1 ? 'item' : 'items'})
+              </span>
+              {mobileSummaryOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </span>
+            <strong className="zc-tabular">
+              {quote ? formatUsd(quote.totalAmount) : '...'}
+            </strong>
+          </button>
+
+          {mobileSummaryOpen && quote && (
+            <div className="zc-checkout-mobile-summary__body">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
+                {quote.lines.map((line) => (
+                  <div key={line.variantId} className="zc-summary-item">
+                    <img src={line.image} alt={line.title} className="zc-summary-item__img" />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{line.title}</div>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--zc-muted)' }}>
+                        {line.color} · {line.size} · Qty {line.quantity}
+                      </div>
+                    </div>
+                    <strong className="zc-tabular" style={{ fontSize: '0.88rem' }}>
+                      {formatUsd(line.lineTotal)}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+              <div className="zc-summary-totals" style={{ paddingTop: 10 }}>
+                <div className="zc-summary-row">
+                  <span>Shipping</span>
+                  <span>{quote.shippingAmount === 0 ? 'FREE' : formatUsd(quote.shippingAmount)}</span>
+                </div>
+                <div className="zc-summary-row">
+                  <span>Est. {stateCode} Tax</span>
+                  <span>{formatUsd(quote.taxAmount)}</span>
+                </div>
+                <div className="zc-summary-row zc-summary-row--total">
+                  <span>Total Due</span>
+                  <span>{formatUsd(quote.totalAmount)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="zc-checkout-grid">
-          <form onSubmit={handleSubmit} className="zc-card-panel">
-            <h2 className="zc-heading" style={{ fontSize: '1.45rem', marginBottom: 18 }}>
+          <form id="zc-checkout-form" onSubmit={handleSubmit} className="zc-card-panel">
+            <h2 className="zc-heading" style={{ fontSize: '1.45rem', marginBottom: 16 }}>
               US Shipping Details
             </h2>
+
+            {/* Saved Address Picker for Signed-in Customers */}
+            {customerUser && savedAddresses.length > 0 && (
+              <div className="zc-saved-addr-picker">
+                <div className="zc-saved-addr-picker__head">
+                  <span className="zc-label" style={{ margin: 0 }}>
+                    Saved US Addresses
+                  </span>
+                  {selectedAddressId && (
+                    <button
+                      type="button"
+                      className="zc-reviews__clear-filter"
+                      onClick={() => {
+                        setSelectedAddressId(null);
+                        setAddress('');
+                        setCity('');
+                        setZip('');
+                        setSaveAddress(true);
+                      }}
+                    >
+                      Use a new address
+                    </button>
+                  )}
+                </div>
+                <div className="zc-saved-addr-picker__grid">
+                  {savedAddresses.map((saved) => {
+                    const active = selectedAddressId === saved.id;
+                    return (
+                      <button
+                        key={saved.id}
+                        type="button"
+                        className={`zc-saved-addr-chip ${active ? 'zc-saved-addr-chip--active' : ''}`}
+                        onClick={() => applySavedAddress(saved)}
+                        aria-pressed={active}
+                      >
+                        <div className="zc-saved-addr-chip__title">
+                          <MapPin size={13} aria-hidden="true" />
+                          <strong>{saved.label}</strong>
+                          {saved.isDefault && <span className="zc-saved-addr-chip__def">Default</span>}
+                        </div>
+                        <span className="zc-saved-addr-chip__line">
+                          {saved.address}, {saved.city}, {saved.state} {saved.zip}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {error && <div className="zc-alert zc-alert--error">{error}</div>}
             {pendingInfo && (
@@ -218,6 +394,7 @@ export function CheckoutView({
                   id="chk-name"
                   type="text"
                   required
+                  autoComplete="name"
                   className="zc-input"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -233,6 +410,7 @@ export function CheckoutView({
                   id="chk-email"
                   type="email"
                   required
+                  autoComplete="email"
                   className="zc-input"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -248,6 +426,7 @@ export function CheckoutView({
                   id="chk-phone"
                   type="tel"
                   required
+                  autoComplete="tel"
                   className="zc-input"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -263,9 +442,13 @@ export function CheckoutView({
                   id="chk-address"
                   type="text"
                   required
+                  autoComplete="street-address"
                   className="zc-input"
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedAddressId(null);
+                    setAddress(e.target.value);
+                  }}
                   placeholder="123 Maple Ave, Apt 4B"
                 />
               </div>
@@ -278,9 +461,13 @@ export function CheckoutView({
                   id="chk-city"
                   type="text"
                   required
+                  autoComplete="address-level2"
                   className="zc-input"
                   value={city}
-                  onChange={(e) => setCity(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedAddressId(null);
+                    setCity(e.target.value);
+                  }}
                   placeholder="Brooklyn"
                 />
               </div>
@@ -291,9 +478,13 @@ export function CheckoutView({
                 </label>
                 <select
                   id="chk-state"
+                  autoComplete="address-level1"
                   className="zc-input"
                   value={stateCode}
-                  onChange={(e) => setStateCode(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedAddressId(null);
+                    setStateCode(e.target.value);
+                  }}
                   required
                 >
                   {US_STATES.map((s) => (
@@ -311,10 +502,15 @@ export function CheckoutView({
                 <input
                   id="chk-zip"
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="postal-code"
                   required
                   className="zc-input"
                   value={zip}
-                  onChange={(e) => setZip(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedAddressId(null);
+                    setZip(e.target.value);
+                  }}
                   placeholder="11201"
                   maxLength={10}
                 />
@@ -333,6 +529,33 @@ export function CheckoutView({
                 />
               </div>
 
+              {customerUser && !selectedAddressId && (
+                <div className="zc-field zc-field--full">
+                  <div className="zc-save-addr-row">
+                    <label className="zc-save-addr-check">
+                      <input
+                        type="checkbox"
+                        checked={saveAddress}
+                        onChange={(e) => setSaveAddress(e.target.checked)}
+                      />
+                      <span>Save this US shipping address to my account for faster checkout</span>
+                    </label>
+                    {saveAddress && (
+                      <input
+                        type="text"
+                        className="zc-input zc-input--sm"
+                        style={{ maxWidth: 160 }}
+                        maxLength={40}
+                        placeholder="Label (e.g. Home)"
+                        aria-label="Address label"
+                        value={addressLabel}
+                        onChange={(e) => setAddressLabel(e.target.value)}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="zc-field zc-field--full">
                 <label className="zc-label" htmlFor="chk-notes">
                   Order Notes (Optional)
@@ -340,7 +563,7 @@ export function CheckoutView({
                 <textarea
                   id="chk-notes"
                   className="zc-textarea"
-                  style={{ minHeight: 78 }}
+                  style={{ minHeight: 74 }}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Delivery instructions..."
@@ -348,7 +571,7 @@ export function CheckoutView({
               </div>
             </div>
 
-            <div style={{ marginTop: 28, paddingTop: 22, borderTop: '1px solid var(--zc-line)' }}>
+            <div style={{ marginTop: 26, paddingTop: 22, borderTop: '1px solid var(--zc-line)' }}>
               <h2 className="zc-heading" style={{ fontSize: '1.35rem', marginBottom: 14 }}>
                 Select Payment Method
               </h2>
@@ -589,6 +812,25 @@ export function CheckoutView({
             )}
           </aside>
         </div>
+      </div>
+
+      {/* Compact Sticky Mobile Checkout CTA Bar */}
+      <div className="zc-checkout-mobile-bar" role="region" aria-label="Checkout total and submit">
+        <div className="zc-checkout-mobile-bar__total">
+          <span>Total ({totalItemCount})</span>
+          <strong className="zc-tabular">
+            {quote ? `${formatUsd(quote.totalAmount)} USD` : 'Calculating...'}
+          </strong>
+        </div>
+        <button
+          type="submit"
+          form="zc-checkout-form"
+          className="zc-btn zc-btn--sm"
+          disabled={submitting || quoteLoading || !quote}
+        >
+          <Lock size={14} />
+          {submitting ? 'Processing...' : 'Complete Order'}
+        </button>
       </div>
     </section>
   );

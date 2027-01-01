@@ -1,4 +1,4 @@
-import { Heart, ImageOff } from 'lucide-react';
+import { Heart, ImageOff, Star } from 'lucide-react';
 import { formatUsd } from '../lib/usStates';
 import type { Product } from '../types/store';
 
@@ -96,6 +96,19 @@ export function ProductCard({
             <span className="zc-product-card__compare">{formatUsd(product.compareAtPrice)}</span>
           )}
         </div>
+        {(product.reviewCount ?? 0) > 0 && (
+          <div className="zc-product-card__rating zc-tabular">
+            <Star size={12} strokeWidth={1.8} className="zc-star--filled" aria-hidden="true" />
+            <span>{(product.ratingAverage ?? 0).toFixed(1)}</span>
+            <span className="zc-product-card__rating-muted">({product.reviewCount})</span>
+            {product.fitConsensusLabel && (
+              <>
+                <span className="zc-product-card__rating-muted" aria-hidden="true">·</span>
+                <span className="zc-product-card__fit-label">{product.fitConsensusLabel}</span>
+              </>
+            )}
+          </div>
+        )}
         {product.discountSavings > 0 && (
           <span className="zc-savings-tag" style={{ marginTop: 6 }}>
             Save {formatUsd(product.discountSavings)}

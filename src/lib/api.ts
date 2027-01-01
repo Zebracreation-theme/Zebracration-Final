@@ -24,7 +24,9 @@ import type {
   ProductSeoPreflightReport,
   ProductStatus,
   PromoCode,
+  PublicOrderTracking,
   RegionalSeasonCalendar,
+  SavedAddress,
   StoreSettings,
 } from '../types/store';
 
@@ -223,6 +225,8 @@ export const storefrontApi = {
     paymentMethod: PaymentMethod;
     notes?: string;
     promoCode?: string;
+    saveAddress?: boolean;
+    addressLabel?: string;
   }) =>
     apiFetch<{
       orderId: string;
@@ -267,6 +271,35 @@ export const storefrontApi = {
       method: 'POST',
       body: JSON.stringify({ orderNumber, email }),
     }),
+  trackById: (trackingId: string) =>
+    apiFetch<{ tracking: PublicOrderTracking }>('/api/orders/track-by-id', {
+      method: 'POST',
+      cache: 'no-store',
+      body: JSON.stringify({ trackingId }),
+    }),
+  uploadReviewPhoto: async (file: File): Promise<{ url: string; storage: 'supabase' | 'local' }> => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
+    if (!allowedTypes.includes(file.type)) {
+      throw new Error('Only JPEG, PNG, WebP, or AVIF photos are supported.');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('Each review photo must be 5 MB or smaller.');
+    }
+    const dataBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Unable to read image file.'));
+      reader.readAsDataURL(file);
+    });
+    return apiFetch<{ url: string; storage: 'supabase' | 'local' }>('/api/reviews/media', {
+      method: 'POST',
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: file.type,
+        dataBase64,
+      }),
+    });
+  },
   getProductReviews: (productId: string) =>
     apiFetch<{ summary: ProductReviewSummary; reviews: ProductReview[] }>(
       `/api/products/${encodeURIComponent(productId)}/reviews`,
@@ -280,6 +313,7 @@ export const storefrontApi = {
       fitFeedback?: FitFeedback | null;
       title: string;
       comment: string;
+      photoUrls?: string[];
     },
   ) =>
     apiFetch<{
@@ -443,6 +477,36 @@ export const customerApi = {
     apiFetch<{ tracking: OrderTrackingDetails }>(
       `/api/customer/orders/${encodeURIComponent(orderNumber)}/track`,
       {},
+      'customer',
+    ),
+  getAddresses: () =>
+    apiFetch<{ addresses: SavedAddress[] }>('/api/customer/addresses', {}, 'customer'),
+  saveAddress: (payload: {
+    id?: string;
+    label: string;
+    fullName: string;
+    phone?: string;
+    address: string;
+    city: string;
+    state: string;
+    zip: string;
+    isDefault?: boolean;
+  }) =>
+    apiFetch<{ address: SavedAddress; addresses: SavedAddress[] }>(
+      '/api/customer/addresses',
+      { method: 'POST', body: JSON.stringify(payload) },
+      'customer',
+    ),
+  setDefaultAddress: (id: string) =>
+    apiFetch<{ addresses: SavedAddress[] }>(
+      `/api/customer/addresses/${encodeURIComponent(id)}/default`,
+      { method: 'PATCH' },
+      'customer',
+    ),
+  deleteAddress: (id: string) =>
+    apiFetch<{ addresses: SavedAddress[] }>(
+      `/api/customer/addresses/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
       'customer',
     ),
 };

@@ -822,7 +822,13 @@ export function renderSeoHtml(
   const collectionMatch = pathname.match(/^\/collections\/([^/]+)\/?$/);
   const policyMatch = pathname.match(/^\/policies\/([^/]+)\/?$/);
 
-  if (
+  if (pathname.startsWith('/track')) {
+    robots = 'noindex, follow';
+    title = 'Track Your Order — Live US Fulfillment Status | Zebra Creation';
+    description =
+      'Enter your Zebra Creation order number or US carrier tracking ID for real-time fulfillment and delivery progress.';
+    canonical = `${baseUrl}/track`;
+  } else if (
     pathname.startsWith('/admin') ||
     pathname.startsWith('/account') ||
     pathname.startsWith('/login') ||

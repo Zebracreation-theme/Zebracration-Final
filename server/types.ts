@@ -319,8 +319,24 @@ export interface DbProductReview {
   fit_feedback: 'runs_small' | 'true_to_size' | 'runs_large' | null;
   title: string;
   comment: string;
+  photo_urls?: string[];
   verified_purchase: boolean;
   created_at: string;
+}
+
+export interface DbCustomerAddress {
+  id: string;
+  user_id: string;
+  label: string;
+  full_name: string;
+  phone: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DbPromoCode {
@@ -355,6 +371,7 @@ export interface LocalStoreState {
   newsletter_subscribers: DbNewsletterSubscriber[];
   contact_messages: DbContactMessage[];
   product_reviews: DbProductReview[];
+  customer_addresses?: DbCustomerAddress[];
   promo_codes: DbPromoCode[];
   bts_matrix?: DbBtsMatrixItem[];
   home_content?: DbHomeContent;

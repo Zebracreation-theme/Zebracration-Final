@@ -56,11 +56,15 @@ const AdminDashboard = lazy(() =>
 const CustomerAccountView = lazy(() =>
   import('./components/CustomerAccountView').then((m) => ({ default: m.CustomerAccountView })),
 );
+const OrderTrackingView = lazy(() =>
+  import('./components/OrderTrackingView').then((m) => ({ default: m.OrderTrackingView })),
+);
 import type {
   AppView,
   CartItem,
   CategoryRecord,
   CollectionMeta,
+  CustomerOrderItemSummary,
   CustomerUser,
   HomeContent,
   Product,
@@ -106,6 +110,10 @@ function parseRouteFromLocation(): AppView {
   }
   if (path === '/account' || path.startsWith('/account/')) return { name: 'account' };
   if (path === '/checkout') return { name: 'checkout' };
+  if (path === '/track' || path === '/track/') {
+    const idParam = params.get('id')?.trim();
+    return { name: 'track', trackingId: idParam || undefined };
+  }
   if (path === '/order-confirmation') {
     return { name: 'order-confirmation', orderNumber: params.get('order') || '' };
   }
@@ -159,6 +167,8 @@ function pathForView(view: AppView): string {
       return `/products/${encodeURIComponent(view.handle)}`;
     case 'checkout':
       return '/checkout';
+    case 'track':
+      return view.trackingId ? `/track?id=${encodeURIComponent(view.trackingId)}` : '/track';
     case 'order-confirmation':
       return `/order-confirmation?order=${encodeURIComponent(view.orderNumber)}`;
     case 'account':
@@ -680,6 +690,81 @@ export function App() {
     }
   };
 
+  const handleRepeatOrder = useCallback(
+    (orderItems: CustomerOrderItemSummary[]) => {
+      let addedCount = 0;
+      let skippedCount = 0;
+      const validAdditions: Array<{
+        productId: string;
+        variantId: string;
+        sku: string;
+        size: string;
+        color: string;
+        quantity: number;
+        maxStock: number;
+      }> = [];
+
+      for (const item of orderItems) {
+        const product =
+          (item.productId ? products.find((p) => p.id === item.productId) : undefined) ??
+          products.find((p) =>
+            p.variants.some((v) => v.id === item.variantId || v.sku === item.sku),
+          );
+        const variant =
+          product?.variants.find(
+            (v) => v.isActive && (v.id === item.variantId || v.sku === item.sku),
+          ) ??
+          product?.variants.find(
+            (v) => v.isActive && v.size === item.size && v.color === item.color && v.stock > 0,
+          );
+
+        if (!product || !variant || variant.stock <= 0) {
+          skippedCount += 1;
+          continue;
+        }
+        validAdditions.push({
+          productId: product.id,
+          variantId: variant.id,
+          sku: variant.sku,
+          size: variant.size,
+          color: variant.color,
+          quantity: Math.max(1, Math.min(item.quantity, variant.stock)),
+          maxStock: variant.stock,
+        });
+        addedCount += 1;
+      }
+
+      if (addedCount > 0) {
+        setCart((prev) => {
+          const next = [...prev];
+          for (const add of validAdditions) {
+            const idx = next.findIndex((c) => c.variantId === add.variantId);
+            if (idx >= 0) {
+              next[idx] = {
+                ...next[idx],
+                quantity: Math.min(add.maxStock, next[idx].quantity + add.quantity),
+              };
+            } else {
+              next.push({
+                productId: add.productId,
+                variantId: add.variantId,
+                sku: add.sku,
+                size: add.size,
+                color: add.color,
+                quantity: add.quantity,
+              });
+            }
+          }
+          return next;
+        });
+        setCartOpen(true);
+      }
+
+      return { addedCount, skippedCount };
+    },
+    [products],
+  );
+
   const updateCartQty = (variantId: string, delta: number) => {
     setCart((prev) =>
       prev
@@ -863,6 +948,13 @@ export function App() {
         accountMeta.title,
         'Sign in with your email, manage your Zebra Creation account, and track real-time US fulfillment status.',
         accountMeta.path,
+        true,
+      );
+    } else if (view.name === 'track') {
+      syncHeadSeo(
+        'Track Your Order — Live US Fulfillment Status | Zebra Creation',
+        'Enter your Zebra Creation order number or US carrier tracking ID for real-time fulfillment and delivery progress.',
+        pathForView(view),
         true,
       );
     } else if (view.name === 'checkout' || view.name === 'admin' || view.name === 'order-confirmation') {
@@ -2023,10 +2115,10 @@ export function App() {
                   className="zc-btn"
                   onClick={() => {
                     setTrackPrefillOrderNumber(view.orderNumber || '');
-                    navigate({ name: 'account' });
+                    navigate({ name: 'track', trackingId: view.orderNumber || undefined });
                   }}
                 >
-                  Track Order Status
+                  Track Live Progress
                 </button>
                 <button
                   type="button"
@@ -2038,6 +2130,30 @@ export function App() {
               </div>
             </div>
           </section>
+        )}
+
+        {view.name === 'track' && (
+          <Suspense
+            fallback={
+              <section className="zc-section zc-scheme-paper">
+                <div className="zc-container" style={{ textAlign: 'center', color: 'var(--zc-muted)' }}>
+                  Loading live tracking...
+                </div>
+              </section>
+            }
+          >
+            <OrderTrackingView
+              initialTrackingId={view.trackingId}
+              onBackToStore={() => navigate({ name: 'home' })}
+              onContactSupport={() => navigate({ name: 'contact' })}
+              onUpdateUrlTrackingId={(id) => {
+                const target = `/track?id=${encodeURIComponent(id)}`;
+                if (window.location.pathname + window.location.search !== target) {
+                  window.history.replaceState({}, '', target);
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {view.name === 'account' && (
@@ -2060,6 +2176,8 @@ export function App() {
               onCustomerAuthChange={setCustomerUser}
               onNavigateContact={() => navigate({ name: 'contact' })}
               onNavigateShop={() => navigate({ name: 'collection', handle: 'all' })}
+              onNavigateTrack={(id) => navigate({ name: 'track', trackingId: id })}
+              onRepeatOrder={handleRepeatOrder}
               prefillOrderNumber={trackPrefillOrderNumber}
             />
           </Suspense>

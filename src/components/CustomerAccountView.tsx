@@ -3,20 +3,29 @@ import type { FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   LogOut,
   Mail,
+  MapPin,
   Package,
+  PackageSearch,
+  Plus,
   RefreshCw,
+  RotateCw,
   Search,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { customerApi, setCustomerToken, storefrontApi } from '../lib/api';
-import { formatUsd } from '../lib/usStates';
+import { formatUsd, isValidUsZip, US_STATES } from '../lib/usStates';
 import { OrderTrackingModal } from './OrderTrackingModal';
 import type {
+  CustomerOrderItemSummary,
   CustomerOrderSummary,
   CustomerUser,
   OrderTrackingDetails,
+  PublicOrderTracking,
+  SavedAddress,
 } from '../types/store';
 
 type AuthMode = 'login' | 'signup' | 'magic-link' | 'forgot' | 'reset';
@@ -31,6 +40,11 @@ interface CustomerAccountViewProps {
   onCustomerAuthChange: (user: CustomerUser | null) => void;
   onNavigateContact: () => void;
   onNavigateShop: () => void;
+  onNavigateTrack?: (trackingId?: string) => void;
+  onRepeatOrder?: (items: CustomerOrderItemSummary[]) => {
+    addedCount: number;
+    skippedCount: number;
+  };
   prefillOrderNumber?: string;
 }
 
@@ -52,27 +66,26 @@ function formatDate(iso: string): string {
   });
 }
 
-function getApiErrorCode(err: unknown): string | undefined {
-  if (err && typeof err === 'object' && 'code' in err) {
-    const val = (err as { code?: unknown }).code;
-    return typeof val === 'string' ? val : undefined;
-  }
-  return undefined;
-}
-
 export function CustomerAccountView({
   supabaseConfigured,
-  supabaseAuthConfigured,
-  initialTab,
   authCallbackMessage = null,
   onClearAuthCallbackMessage,
   customerUser,
   onCustomerAuthChange,
   onNavigateContact,
   onNavigateShop,
+  onNavigateTrack,
+  onRepeatOrder,
   prefillOrderNumber = '',
 }: CustomerAccountViewProps) {
-  // Instant Order Lookup (available for both guest and signed-in customers)
+  // Tracking Mode Toggle in Account Right Column ('id-only' default vs 'receipt')
+  const [lookupMode, setLookupMode] = useState<'id-only' | 'receipt'>('id-only');
+  const [quickTrackInput, setQuickTrackInput] = useState(prefillOrderNumber);
+  const [quickTrackLoading, setQuickTrackLoading] = useState(false);
+  const [quickTrackError, setQuickTrackError] = useState<string | null>(null);
+  const [quickTrackResult, setQuickTrackResult] = useState<PublicOrderTracking | null>(null);
+
+  // Verified Email + Order Number Lookup (for full receipt/items breakdown)
   const [lookupNumber, setLookupNumber] = useState(prefillOrderNumber);
   const [lookupEmail, setLookupEmail] = useState(customerUser?.email ?? '');
   const [lookupLoading, setLookupLoading] = useState(false);
@@ -96,13 +109,28 @@ export function CustomerAccountView({
     return () => window.clearTimeout(timeout);
   }, [recoveryCooldownSeconds]);
 
-  // Orders & Profile state
+  // Orders, Saved Addresses & Profile state
   const [orders, setOrders] = useState<CustomerOrderSummary[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [repeatNotice, setRepeatNotice] = useState<string | null>(null);
   const [profileNameDraft, setProfileNameDraft] = useState(customerUser?.fullName ?? '');
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
+
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(false);
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [addressFormOpen, setAddressFormOpen] = useState(false);
+  const [addrLabel, setAddrLabel] = useState('Home');
+  const [addrFullName, setAddrFullName] = useState(customerUser?.fullName ?? '');
+  const [addrPhone, setAddrPhone] = useState('');
+  const [addrStreet, setAddrStreet] = useState('');
+  const [addrCity, setAddrCity] = useState('');
+  const [addrState, setAddrState] = useState('NY');
+  const [addrZip, setAddrZip] = useState('');
+  const [addrDefault, setAddrDefault] = useState(false);
+  const [addrSaving, setAddrSaving] = useState(false);
 
   // Order Tracking Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -114,7 +142,10 @@ export function CustomerAccountView({
   >(null);
 
   useEffect(() => {
-    if (prefillOrderNumber) setLookupNumber(prefillOrderNumber);
+    if (prefillOrderNumber) {
+      setLookupNumber(prefillOrderNumber);
+      setQuickTrackInput(prefillOrderNumber);
+    }
   }, [prefillOrderNumber]);
 
   useEffect(() => {
@@ -127,10 +158,13 @@ export function CustomerAccountView({
 
   useEffect(() => {
     setProfileNameDraft(customerUser?.fullName ?? '');
+    if (customerUser?.fullName && !addrFullName) {
+      setAddrFullName(customerUser.fullName);
+    }
     if (customerUser?.email && !lookupEmail) {
       setLookupEmail(customerUser.email);
     }
-  }, [customerUser, lookupEmail]);
+  }, [customerUser, lookupEmail, addrFullName]);
 
   const loadCustomerOrders = useCallback(async () => {
     if (!customerUser || !supabaseConfigured) return;
@@ -151,13 +185,49 @@ export function CustomerAccountView({
     }
   }, [customerUser, supabaseConfigured, onCustomerAuthChange]);
 
+  const loadCustomerAddresses = useCallback(async () => {
+    if (!customerUser || !supabaseConfigured) return;
+    setAddressesLoading(true);
+    setAddressError(null);
+    try {
+      const res = await customerApi.getAddresses();
+      setAddresses(res.addresses);
+    } catch (err) {
+      setAddressError(err instanceof Error ? err.message : 'Unable to load saved addresses.');
+    } finally {
+      setAddressesLoading(false);
+    }
+  }, [customerUser, supabaseConfigured]);
+
   useEffect(() => {
     if (customerUser && supabaseConfigured) {
       void loadCustomerOrders();
+      void loadCustomerAddresses();
     } else if (!customerUser) {
       setOrders([]);
+      setAddresses([]);
     }
-  }, [customerUser, supabaseConfigured, loadCustomerOrders]);
+  }, [customerUser, supabaseConfigured, loadCustomerOrders, loadCustomerAddresses]);
+
+  const handleQuickTrackSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = quickTrackInput.trim().replace(/\s+/g, '').toUpperCase();
+    if (clean.length < 6) {
+      setQuickTrackError('Please enter your complete Tracking ID or Order Number.');
+      return;
+    }
+    setQuickTrackLoading(true);
+    setQuickTrackError(null);
+    try {
+      const res = await storefrontApi.trackById(clean);
+      setQuickTrackResult(res.tracking);
+    } catch (err) {
+      setQuickTrackResult(null);
+      setQuickTrackError(err instanceof Error ? err.message : 'Unable to find that Tracking ID.');
+    } finally {
+      setQuickTrackLoading(false);
+    }
+  };
 
   const openGuestTracking = async (orderNumber: string, email: string) => {
     const cleanNum = orderNumber.trim().toUpperCase();
@@ -203,6 +273,70 @@ export function CustomerAccountView({
       setModalOpen(true);
     } catch (err) {
       setOrdersError(err instanceof Error ? err.message : 'Unable to load tracking details.');
+    }
+  };
+
+  const handleRepeatClick = (order: CustomerOrderSummary) => {
+    if (!onRepeatOrder || !order.items || order.items.length === 0) return;
+    setRepeatNotice(null);
+    const { addedCount, skippedCount } = onRepeatOrder(order.items);
+    if (addedCount === 0) {
+      setRepeatNotice('Those items are currently out of stock or unavailable to reorder.');
+    } else if (skippedCount > 0) {
+      setRepeatNotice(`Added ${addedCount} available item(s) to your bag (${skippedCount} unavailable).`);
+    }
+  };
+
+  const handleSaveAddress = async (e: FormEvent) => {
+    e.preventDefault();
+    setAddressError(null);
+    if (!isValidUsZip(addrZip)) {
+      setAddressError('Please enter a valid 5-digit or 9-digit US ZIP code.');
+      return;
+    }
+    setAddrSaving(true);
+    try {
+      const res = await customerApi.saveAddress({
+        label: addrLabel.trim() || 'Home',
+        fullName: addrFullName.trim(),
+        phone: addrPhone.trim(),
+        address: addrStreet.trim(),
+        city: addrCity.trim(),
+        state: addrState,
+        zip: addrZip.trim(),
+        isDefault: addrDefault || addresses.length === 0,
+      });
+      setAddresses(res.addresses);
+      setAddrStreet('');
+      setAddrCity('');
+      setAddrZip('');
+      setAddrPhone('');
+      setAddrDefault(false);
+      setAddressFormOpen(false);
+    } catch (err) {
+      setAddressError(err instanceof Error ? err.message : 'Unable to save shipping address.');
+    } finally {
+      setAddrSaving(false);
+    }
+  };
+
+  const handleSetDefaultAddress = async (id: string) => {
+    setAddressError(null);
+    try {
+      const res = await customerApi.setDefaultAddress(id);
+      setAddresses(res.addresses);
+    } catch (err) {
+      setAddressError(err instanceof Error ? err.message : 'Unable to update default address.');
+    }
+  };
+
+  const handleDeleteAddress = async (id: string) => {
+    setAddressError(null);
+    try {
+      const res = await customerApi.deleteAddress(id);
+      setAddresses(res.addresses);
+    } catch (err) {
+      setAddressError(err instanceof Error ? err.message : 'Unable to remove address.');
     }
   };
 
@@ -287,6 +421,7 @@ export function CustomerAccountView({
     setCustomerToken(null);
     onCustomerAuthChange(null);
     setOrders([]);
+    setAddresses([]);
     setModalOpen(false);
     setActiveTracking(null);
     setRefreshSource(null);
@@ -334,12 +469,12 @@ export function CustomerAccountView({
 
   return (
     <section className="zc-section zc-scheme-paper">
-      <div className="zc-container" style={{ maxWidth: 1120 }}>
+      <div className="zc-container" style={{ maxWidth: 1140 }}>
         {showSignedInAccount && (
           <div className="zc-account-head">
             <div>
               <p className="zc-eyebrow">Customer Account</p>
-              <h1 className="zc-heading zc-account-title">Orders &amp; Live Tracking</h1>
+              <h1 className="zc-heading zc-account-title">Orders, Addresses &amp; Tracking</h1>
             </div>
             <button
               type="button"
@@ -430,6 +565,11 @@ export function CustomerAccountView({
                 {authError && (
                   <div className="zc-alert zc-alert--error" role="alert">
                     {authError}
+                  </div>
+                )}
+                {repeatNotice && (
+                  <div className="zc-alert zc-alert--info" role="status">
+                    {repeatNotice}
                   </div>
                 )}
 
@@ -540,16 +680,248 @@ export function CustomerAccountView({
                             {order.trackingNumber ? ` · Tracking ${order.trackingNumber}` : ''}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="zc-btn zc-btn--secondary zc-btn--sm"
-                          onClick={() => void handleOpenOwnerTracking(order.orderNumber)}
-                        >
-                          <span>Track Order</span>
-                          <ArrowRight size={14} />
-                        </button>
+                        <div className="zc-order-row__actions">
+                          {onRepeatOrder && order.items && order.items.length > 0 && (
+                            <button
+                              type="button"
+                              className="zc-btn zc-btn--outline zc-btn--sm"
+                              onClick={() => handleRepeatClick(order)}
+                            >
+                              <RotateCw size={13} />
+                              <span>Buy Again</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="zc-btn zc-btn--secondary zc-btn--sm"
+                            onClick={() => void handleOpenOwnerTracking(order.orderNumber)}
+                          >
+                            <span>Track Order</span>
+                            <ArrowRight size={14} />
+                          </button>
+                        </div>
                       </article>
                     ))}
+                  </div>
+                )}
+
+                {/* Saved US Shipping Addresses */}
+                {supabaseConfigured && (
+                  <div className="zc-account-addresses">
+                    <div className="zc-account-addresses__head">
+                      <div>
+                        <h3 className="zc-heading" style={{ fontSize: '1.25rem' }}>
+                          Saved US Shipping Addresses
+                        </h3>
+                        <p className="zc-track-note">
+                          One-tap autofill during US checkout.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--outline zc-btn--sm"
+                        onClick={() => setAddressFormOpen((prev) => !prev)}
+                      >
+                        <Plus size={14} />
+                        <span>{addressFormOpen ? 'Cancel' : 'Add Address'}</span>
+                      </button>
+                    </div>
+
+                    {addressError && (
+                      <div className="zc-alert zc-alert--error" role="alert">
+                        {addressError}
+                      </div>
+                    )}
+
+                    {addressFormOpen && (
+                      <form onSubmit={handleSaveAddress} className="zc-saved-address-form">
+                        <div className="zc-form-grid-2">
+                          <div className="zc-field">
+                            <label className="zc-label" htmlFor="addr-label">
+                              Address Label *
+                            </label>
+                            <input
+                              id="addr-label"
+                              type="text"
+                              required
+                              maxLength={40}
+                              className="zc-input"
+                              placeholder="Home, School, Office..."
+                              value={addrLabel}
+                              onChange={(e) => setAddrLabel(e.target.value)}
+                            />
+                          </div>
+                          <div className="zc-field">
+                            <label className="zc-label" htmlFor="addr-name">
+                              Full Name *
+                            </label>
+                            <input
+                              id="addr-name"
+                              type="text"
+                              required
+                              maxLength={100}
+                              className="zc-input"
+                              value={addrFullName}
+                              onChange={(e) => setAddrFullName(e.target.value)}
+                            />
+                          </div>
+                          <div className="zc-field">
+                            <label className="zc-label" htmlFor="addr-phone">
+                              Phone Number
+                            </label>
+                            <input
+                              id="addr-phone"
+                              type="tel"
+                              maxLength={30}
+                              className="zc-input"
+                              placeholder="(555) 123-4567"
+                              value={addrPhone}
+                              onChange={(e) => setAddrPhone(e.target.value)}
+                            />
+                          </div>
+                          <div className="zc-field">
+                            <label className="zc-label" htmlFor="addr-street">
+                              Street Address *
+                            </label>
+                            <input
+                              id="addr-street"
+                              type="text"
+                              required
+                              maxLength={200}
+                              className="zc-input"
+                              placeholder="123 Maple Ave, Apt 4B"
+                              value={addrStreet}
+                              onChange={(e) => setAddrStreet(e.target.value)}
+                            />
+                          </div>
+                          <div className="zc-field">
+                            <label className="zc-label" htmlFor="addr-city">
+                              City *
+                            </label>
+                            <input
+                              id="addr-city"
+                              type="text"
+                              required
+                              maxLength={80}
+                              className="zc-input"
+                              value={addrCity}
+                              onChange={(e) => setAddrCity(e.target.value)}
+                            />
+                          </div>
+                          <div className="zc-form-grid-2" style={{ gap: 10 }}>
+                            <div className="zc-field">
+                              <label className="zc-label" htmlFor="addr-state">
+                                State *
+                              </label>
+                              <select
+                                id="addr-state"
+                                className="zc-input"
+                                value={addrState}
+                                onChange={(e) => setAddrState(e.target.value)}
+                                required
+                              >
+                                {US_STATES.map((s) => (
+                                  <option key={s.code} value={s.code}>
+                                    {s.code} — {s.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="zc-field">
+                              <label className="zc-label" htmlFor="addr-zip">
+                                ZIP *
+                              </label>
+                              <input
+                                id="addr-zip"
+                                type="text"
+                                inputMode="numeric"
+                                required
+                                maxLength={10}
+                                className="zc-input"
+                                placeholder="11201"
+                                value={addrZip}
+                                onChange={(e) => setAddrZip(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <label className="zc-save-addr-check" style={{ marginTop: 10 }}>
+                          <input
+                            type="checkbox"
+                            checked={addrDefault}
+                            onChange={(e) => setAddrDefault(e.target.checked)}
+                          />
+                          <span>Set as default US shipping address</span>
+                        </label>
+
+                        <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
+                          <button type="submit" className="zc-btn zc-btn--sm" disabled={addrSaving}>
+                            {addrSaving ? 'Saving...' : 'Save Address'}
+                          </button>
+                          <button
+                            type="button"
+                            className="zc-btn zc-btn--text zc-btn--sm"
+                            onClick={() => setAddressFormOpen(false)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {addressesLoading && addresses.length === 0 ? (
+                      <p className="zc-track-note" style={{ padding: '12px 0' }}>
+                        Loading saved addresses...
+                      </p>
+                    ) : addresses.length === 0 ? (
+                      <p className="zc-track-note" style={{ padding: '10px 0' }}>
+                        No saved addresses yet. Add one above or save it at checkout.
+                      </p>
+                    ) : (
+                      <div className="zc-saved-address-list">
+                        {addresses.map((addr) => (
+                          <div key={addr.id} className="zc-saved-address-card">
+                            <div>
+                              <div className="zc-saved-address-card__top">
+                                <MapPin size={14} aria-hidden="true" />
+                                <strong>{addr.label}</strong>
+                                {addr.isDefault && (
+                                  <span className="zc-saved-addr-chip__def">Default</span>
+                                )}
+                              </div>
+                              <p className="zc-saved-address-card__body">
+                                {addr.fullName}
+                                <br />
+                                {addr.address}
+                                <br />
+                                {addr.city}, {addr.state} {addr.zip}
+                                {addr.phone ? ` · ${addr.phone}` : ''}
+                              </p>
+                            </div>
+                            <div className="zc-saved-address-card__actions">
+                              {!addr.isDefault && (
+                                <button
+                                  type="button"
+                                  className="zc-track-tool-btn"
+                                  onClick={() => void handleSetDefaultAddress(addr.id)}
+                                >
+                                  Make Default
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="zc-track-tool-btn"
+                                aria-label={`Delete ${addr.label} address`}
+                                onClick={() => void handleDeleteAddress(addr.id)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -706,84 +1078,193 @@ export function CustomerAccountView({
             )}
           </div>
 
-          {/* Secondary Column: Instant Order Lookup (Always Active) */}
+          {/* Secondary Column: Quick Tracking-ID Progress + Full Receipt Lookup */}
           <div className="zc-card-panel zc-card-panel--lilac">
             <h2 className="zc-heading" style={{ fontSize: '1.55rem', marginBottom: 6 }}>
               Track an Order
             </h2>
-            <p className="zc-track-note" style={{ marginBottom: 18 }}>
-              Enter the order number from your confirmation screen along with the email used at
-              checkout. No account needed.
-            </p>
 
-            {lookupError && (
-              <div className="zc-alert zc-alert--error" role="alert">
-                {lookupError}
-              </div>
-            )}
-
-            <form onSubmit={handleLookupSubmit} className="zc-account-form">
-              <div className="zc-field">
-                <label htmlFor="zc-track-order-num" className="zc-label">
-                  Order Number
-                </label>
-                <input
-                  id="zc-track-order-num"
-                  type="text"
-                  required
-                  className="zc-input zc-tabular"
-                  placeholder="ZC-26123456"
-                  value={lookupNumber}
-                  onChange={(e) => setLookupNumber(e.target.value)}
-                />
-              </div>
-              <div className="zc-field">
-                <label htmlFor="zc-track-order-email" className="zc-label">
-                  Checkout Email
-                </label>
-                <input
-                  id="zc-track-order-email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  className="zc-input"
-                  placeholder="you@example.com"
-                  value={lookupEmail}
-                  onChange={(e) => setLookupEmail(e.target.value)}
-                />
-              </div>
-              <button type="submit" className="zc-btn zc-btn--full" disabled={lookupLoading}>
-                <Search size={16} />
-                <span>{lookupLoading ? 'Checking Status...' : 'Track Order Status'}</span>
+            <div className="zc-track-mode-tabs" role="tablist" aria-label="Order tracking method">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={lookupMode === 'id-only'}
+                className={`zc-track-mode-tab ${lookupMode === 'id-only' ? 'zc-track-mode-tab--active' : ''}`}
+                onClick={() => setLookupMode('id-only')}
+              >
+                Tracking ID Only
               </button>
-            </form>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={lookupMode === 'receipt'}
+                className={`zc-track-mode-tab ${lookupMode === 'receipt' ? 'zc-track-mode-tab--active' : ''}`}
+                onClick={() => setLookupMode('receipt')}
+              >
+                Full Receipt
+              </button>
+            </div>
 
-            {recentLookups.length > 0 && (
-              <div className="zc-recent-lookups">
-                <p className="zc-caption" style={{ marginBottom: 10 }}>
-                  Viewed This Session
+            {lookupMode === 'id-only' ? (
+              <>
+                <p className="zc-track-note" style={{ marginBottom: 16 }}>
+                  Enter only your Tracking ID or Order Number for instant live progress — no email
+                  required.
                 </p>
-                <div className="zc-recent-list">
-                  {recentLookups.map((item) => (
-                    <button
-                      key={item.orderNumber}
-                      type="button"
-                      className="zc-recent-btn"
-                      onClick={() => void openGuestTracking(item.orderNumber, item.email)}
-                    >
-                      <div>
-                        <strong className="zc-tabular">{item.orderNumber}</strong>
-                        <span className="zc-recent-btn__meta">
-                          {item.orderStatus} · {item.destination}
-                        </span>
-                      </div>
-                      <span className="zc-tabular" style={{ fontWeight: 600, fontSize: '0.86rem' }}>
-                        {formatUsd(item.totalAmount)}
+
+                {quickTrackError && (
+                  <div className="zc-alert zc-alert--error" role="alert">
+                    {quickTrackError}
+                  </div>
+                )}
+
+                <form onSubmit={handleQuickTrackSubmit} className="zc-account-form">
+                  <div className="zc-field">
+                    <label htmlFor="zc-quick-track-id" className="zc-label">
+                      Tracking ID or Order Number
+                    </label>
+                    <input
+                      id="zc-quick-track-id"
+                      type="text"
+                      required
+                      className="zc-input zc-tabular"
+                      placeholder="Tracking ID or ZC-26-..."
+                      value={quickTrackInput}
+                      onChange={(e) => setQuickTrackInput(e.target.value.toUpperCase())}
+                    />
+                  </div>
+                  <button type="submit" className="zc-btn zc-btn--full" disabled={quickTrackLoading}>
+                    <PackageSearch size={16} />
+                    <span>{quickTrackLoading ? 'Checking Progress...' : 'Show Live Progress'}</span>
+                  </button>
+                </form>
+
+                {quickTrackResult && (
+                  <div className="zc-quick-track-card">
+                    <div className="zc-quick-track-card__head">
+                      <strong className="zc-tabular">
+                        {quickTrackResult.trackingNumber || quickTrackResult.orderNumber}
+                      </strong>
+                      <span
+                        className={`zc-status zc-status--${quickTrackResult.orderStatus.toLowerCase()}`}
+                      >
+                        {quickTrackResult.orderStatus}
                       </span>
+                    </div>
+                    <p className="zc-quick-track-card__meta">
+                      {quickTrackResult.estimatedWindow}
+                    </p>
+                    <p className="zc-quick-track-card__meta zc-tabular">
+                      Destination: {quickTrackResult.destination.city},{' '}
+                      {quickTrackResult.destination.state}, US · {quickTrackResult.itemCount}{' '}
+                      {quickTrackResult.itemCount === 1 ? 'item' : 'items'}
+                    </p>
+                    {onNavigateTrack && (
+                      <button
+                        type="button"
+                        className="zc-btn zc-btn--outline zc-btn--sm zc-btn--full"
+                        style={{ marginTop: 12 }}
+                        onClick={() =>
+                          onNavigateTrack(
+                            quickTrackResult.trackingNumber || quickTrackResult.orderNumber,
+                          )
+                        }
+                      >
+                        <span>Open Live Auto-Refresh Page</span>
+                        <ExternalLink size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {onNavigateTrack && (
+                  <div style={{ marginTop: 16 }}>
+                    <button
+                      type="button"
+                      className="zc-btn zc-btn--text zc-btn--sm"
+                      onClick={() => onNavigateTrack(quickTrackInput.trim() || undefined)}
+                    >
+                      Go to dedicated Live Track page <ArrowRight size={14} />
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="zc-track-note" style={{ marginBottom: 16 }}>
+                  Enter your Order Number and checkout email for full itemized receipt details.
+                </p>
+
+                {lookupError && (
+                  <div className="zc-alert zc-alert--error" role="alert">
+                    {lookupError}
+                  </div>
+                )}
+
+                <form onSubmit={handleLookupSubmit} className="zc-account-form">
+                  <div className="zc-field">
+                    <label htmlFor="zc-track-order-num" className="zc-label">
+                      Order Number
+                    </label>
+                    <input
+                      id="zc-track-order-num"
+                      type="text"
+                      required
+                      className="zc-input zc-tabular"
+                      placeholder="ZC-26123456"
+                      value={lookupNumber}
+                      onChange={(e) => setLookupNumber(e.target.value)}
+                    />
+                  </div>
+                  <div className="zc-field">
+                    <label htmlFor="zc-track-order-email" className="zc-label">
+                      Checkout Email
+                    </label>
+                    <input
+                      id="zc-track-order-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      className="zc-input"
+                      placeholder="you@example.com"
+                      value={lookupEmail}
+                      onChange={(e) => setLookupEmail(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" className="zc-btn zc-btn--full" disabled={lookupLoading}>
+                    <Search size={16} />
+                    <span>{lookupLoading ? 'Checking Status...' : 'View Full Receipt & Tracking'}</span>
+                  </button>
+                </form>
+
+                {recentLookups.length > 0 && (
+                  <div className="zc-recent-lookups">
+                    <p className="zc-caption" style={{ marginBottom: 10 }}>
+                      Viewed This Session
+                    </p>
+                    <div className="zc-recent-list">
+                      {recentLookups.map((item) => (
+                        <button
+                          key={item.orderNumber}
+                          type="button"
+                          className="zc-recent-btn"
+                          onClick={() => void openGuestTracking(item.orderNumber, item.email)}
+                        >
+                          <div>
+                            <strong className="zc-tabular">{item.orderNumber}</strong>
+                            <span className="zc-recent-btn__meta">
+                              {item.orderStatus} · {item.destination}
+                            </span>
+                          </div>
+                          <span className="zc-tabular" style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+                            {formatUsd(item.totalAmount)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>

@@ -169,6 +169,10 @@ export interface Product {
   seedAuditMatch?: boolean;
   publishedAt?: string;
   salesCount?: number;
+  ratingAverage?: number;
+  reviewCount?: number;
+  fitConsensusLabel?: string;
+  trueToSizePercent?: number;
   crawlReadiness?: ProductCrawlReadiness;
 }
 
@@ -461,11 +465,46 @@ export interface OrderTrackingDetails {
   refreshedAt: string;
 }
 
+export interface PublicOrderTracking {
+  trackingQuery: string;
+  orderNumber: string;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  trackingNumber: string | null;
+  carrier: OrderTrackingCarrier | null;
+  estimatedWindow: string;
+  destination: {
+    city: string;
+    state: string;
+    country: 'US';
+  };
+  itemCount: number;
+  timeline: OrderTrackingStep[];
+  createdAt: string;
+  updatedAt: string;
+  supportEmail: string;
+  refreshedAt: string;
+}
+
 export interface CustomerUser {
   id: string;
   email: string;
   fullName?: string;
   emailVerified?: boolean;
+}
+
+export interface CustomerOrderItemSummary {
+  id: string;
+  productId: string | null;
+  variantId: string | null;
+  productTitle: string;
+  productImage: string;
+  sku: string;
+  size: string;
+  color: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
 }
 
 export interface CustomerOrderSummary {
@@ -484,6 +523,21 @@ export interface CustomerOrderSummary {
   updatedAt: string;
   previewImage: string | null;
   previewTitle: string;
+  items?: CustomerOrderItemSummary[];
+}
+
+export interface SavedAddress {
+  id: string;
+  label: string;
+  fullName: string;
+  phone: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type FitFeedback = 'runs_small' | 'true_to_size' | 'runs_large';
@@ -497,6 +551,7 @@ export interface ProductReview {
   fitFeedback: FitFeedback | null;
   title: string;
   comment: string;
+  photoUrls: string[];
   verifiedPurchase: boolean;
   createdAt: string;
 }
@@ -510,6 +565,7 @@ export interface RatingBreakdownItem {
 export interface ProductReviewSummary {
   totalReviews: number;
   averageRating: number;
+  photoCount: number;
   breakdown: RatingBreakdownItem[];
   fitSummary: {
     runsSmall: number;
@@ -627,6 +683,7 @@ export type AppView =
   | { name: 'collection'; handle: string; niche?: string; audience?: string; sub?: string }
   | { name: 'product'; handle: string }
   | { name: 'checkout' }
+  | { name: 'track'; trackingId?: string }
   | { name: 'order-confirmation'; orderNumber: string; email?: string }
   | { name: 'account'; initialTab?: 'login' | 'signup' | 'magic-link' | 'forgot' | 'reset' }
   | { name: 'admin' }

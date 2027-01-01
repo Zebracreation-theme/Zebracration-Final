@@ -114,7 +114,8 @@ export function Footer({ onNavigate }: FooterProps) {
             <h4 className="zc-footer__heading">Care &amp; Info</h4>
             <ul className="zc-footer__links">
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'size-guide' })}>Size &amp; Fit Guide</button></li>
-              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'account' })}>Track Order / Account</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'track' })}>Track Your Order</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'account' })}>Customer Account</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'contact' })}>Contact Us</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'shipping-policy' })}>Shipping Policy</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'refund-policy' })}>Refund Policy</button></li>
@@ -127,7 +128,7 @@ export function Footer({ onNavigate }: FooterProps) {
           <button
             type="button"
             className="zc-footer__track"
-            onClick={() => onNavigate({ name: 'account' })}
+            onClick={() => onNavigate({ name: 'track' })}
           >
             <span className="zc-footer__track-icon" aria-hidden="true">
               <PackageSearch size={19} strokeWidth={1.75} />

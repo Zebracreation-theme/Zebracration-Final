@@ -568,8 +568,11 @@ export function Header({
                 <button type="button" onClick={() => go({ name: 'collection', handle: 'all' })}>
                   All Styles
                 </button>
+                <button type="button" onClick={() => go({ name: 'track' })}>
+                  Track Order
+                </button>
                 <button type="button" onClick={() => go({ name: 'account' })}>
-                  Account &amp; Track Order
+                  Customer Account
                 </button>
                 <button type="button" onClick={() => go({ name: 'contact' })}>
                   Contact

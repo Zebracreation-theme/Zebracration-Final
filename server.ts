@@ -14,6 +14,7 @@ import {
   createSupabaseAuthClient,
   deleteCategoryById,
   deleteContactMessageById,
+  deleteCustomerAddress,
   deleteDiscountRuleById,
   deleteNewsletterSubscriberById,
   deleteProductById,
@@ -21,8 +22,10 @@ import {
   deletePromoCodeById,
   finalizePaidOrder,
   findOrderWithItemsByNumber,
+  findOrderWithItemsByTrackingOrNumber,
   findPublishedProductById,
   getAllProductReviews,
+  getCustomerAddresses,
   getOrdersForCustomer,
   getProductReviews,
   getPromoCodes,
@@ -36,9 +39,11 @@ import {
   readStore,
   saveAdminRecord,
   saveContactMessage,
+  saveCustomerAddress,
   saveHomeContent,
   saveNewsletterSubscriber,
   saveSettings,
+  setDefaultCustomerAddress,
   setVariantInventory,
   updateBtsMatrixItem,
   updateCustomerProfileName,
@@ -107,11 +112,20 @@ import {
 } from './server/taxonomy.ts';
 import { getSeedProductIds } from './server/seedData.ts';
 import { US_STATE_CODES, US_ZIP_REGEX } from './src/lib/usStates.ts';
-import type { DbOrder, DbOrderItem, DbProductImage, DbProductReview, DbProductVariant, DbInventory } from './server/types.ts';
+import type {
+  DbCustomerAddress,
+  DbInventory,
+  DbOrder,
+  DbOrderItem,
+  DbProductImage,
+  DbProductReview,
+  DbProductVariant,
+} from './server/types.ts';
 import type {
   AdminCustomerRecord,
   AdminReviewRecord,
   ContactMessageRecord,
+  CustomerOrderItemSummary,
   CustomerOrderSummary,
   NewsletterSubscriberRecord,
   OrderTrackingCarrier,
@@ -120,6 +134,8 @@ import type {
   ProductReview,
   ProductReviewSummary,
   PromoCode,
+  PublicOrderTracking,
+  SavedAddress,
 } from './src/types/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -202,12 +218,29 @@ async function startServer() {
     message: { error: 'Too many order lookup attempts. Please try again in 15 minutes.' },
   });
 
+  // Separate generous limiter for real-time tracking-ID polling without weakening order-lookup protection.
+  const trackingLookupLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many live tracking refresh requests. Please pause briefly and try again.' },
+  });
+
   const reviewSubmitLimiter = rateLimit({
     windowMs: 15 * 60_000,
     max: 10,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many review submissions. Please try again shortly.' },
+  });
+
+  const reviewPhotoUploadLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 24,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many review photo uploads. Please try again shortly.' },
   });
 
   app.use('/api', apiLimiter);
@@ -521,6 +554,7 @@ async function startServer() {
           state.discount_rules,
           state.categories,
           salesByProductId,
+          state.product_reviews,
         ),
       );
       const categories = publishedCategories.map((c) =>
@@ -620,6 +654,8 @@ async function startServer() {
           state.inventory,
           state.discount_rules,
           state.categories,
+          undefined,
+          state.product_reviews,
         ),
       });
     } catch (err) {
@@ -734,6 +770,8 @@ async function startServer() {
     paymentMethod: z.enum(['paypal', 'stripe', 'payoneer']),
     notes: z.string().trim().max(500).optional().default(''),
     promoCode: z.string().trim().max(32).optional().default(''),
+    saveAddress: z.boolean().optional().default(false),
+    addressLabel: z.string().trim().max(40).optional().default('Home'),
   });
 
   app.post('/api/checkout/create-order', checkoutLimiter, async (req, res) => {
@@ -744,7 +782,7 @@ async function startServer() {
       return;
     }
 
-    const { items, customer, paymentMethod, notes, promoCode } = parsed.data;
+    const { items, customer, paymentMethod, notes, promoCode, saveAddress, addressLabel } = parsed.data;
     const stateCode = customer.state.toUpperCase();
     if (!US_STATE_CODES.has(stateCode)) {
       res.status(400).json({ error: 'We currently ship exclusively to the 50 US states and DC.' });
@@ -877,6 +915,23 @@ async function startServer() {
         order: dbOrder,
         items: dbItems,
       });
+
+      if (customerUserId && saveAddress) {
+        try {
+          await saveCustomerAddress(customerUserId, {
+            label: addressLabel || 'Home',
+            full_name: customer.fullName,
+            phone: customer.phone,
+            address: customer.address,
+            city: customer.city,
+            state: stateCode,
+            zip: customer.zip,
+            is_default: false,
+          });
+        } catch {
+          // Non-fatal: never block order payment initiation if optional address save fails
+        }
+      }
 
       const origin = resolveAppOrigin(req);
       const confirmationUrl = `${origin}/order-confirmation?order=${encodeURIComponent(savedOrder.order_number)}`;
@@ -1482,6 +1537,95 @@ async function startServer() {
       refreshedAt: new Date().toISOString(),
     };
   }
+
+  function buildPublicOrderTrackingPayload(
+    trackingQuery: string,
+    order: DbOrder,
+    items: DbOrderItem[],
+    supportEmail: string,
+  ): PublicOrderTracking {
+    const full = buildOrderTrackingPayload(order, items, supportEmail, false);
+    return {
+      trackingQuery,
+      orderNumber: full.orderNumber,
+      orderStatus: full.orderStatus,
+      paymentStatus: full.paymentStatus,
+      trackingNumber: full.trackingNumber,
+      carrier: full.carrier,
+      estimatedWindow: full.estimatedWindow,
+      destination: {
+        city: order.shipping_city,
+        state: order.shipping_state,
+        country: 'US',
+      },
+      itemCount: items.reduce((sum, item) => sum + Number(item.quantity), 0),
+      timeline: full.timeline,
+      createdAt: full.createdAt,
+      updatedAt: full.updatedAt,
+      supportEmail: full.supportEmail,
+      refreshedAt: full.refreshedAt,
+    };
+  }
+
+  const trackingIdOnlySchema = z.object({
+    trackingId: z
+      .string()
+      .trim()
+      .min(6, 'Please enter a valid tracking number or order ID.')
+      .max(80)
+      .regex(/^[A-Za-z0-9-\s]+$/, 'Tracking ID can only contain letters, numbers, and hyphens.'),
+  });
+
+  app.post('/api/orders/track-by-id', trackingLookupLimiter, async (req, res) => {
+    const parsed = trackingIdOnlySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter a valid Tracking ID.' });
+      return;
+    }
+    const cleanQuery = parsed.data.trackingId.replace(/\s+/g, '').toUpperCase();
+    try {
+      const found = await findOrderWithItemsByTrackingOrNumber(cleanQuery);
+      if (!found) {
+        res.status(404).json({
+          error: 'No shipment or order matched that Tracking ID yet. Double-check your ID or check again once your label is generated.',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        tracking: buildPublicOrderTrackingPayload(cleanQuery, found.order, found.items, found.supportEmail),
+      });
+    } catch (err) {
+      console.error('Public track-by-id POST error:', err);
+      res.status(500).json({ error: 'Unable to load live tracking progress right now.' });
+    }
+  });
+
+  app.get('/api/orders/track-by-id/:trackingId', trackingLookupLimiter, async (req, res) => {
+    const rawId = String(req.params.trackingId ?? '').trim();
+    const parsed = trackingIdOnlySchema.safeParse({ trackingId: rawId });
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter a valid Tracking ID.' });
+      return;
+    }
+    const cleanQuery = parsed.data.trackingId.replace(/\s+/g, '').toUpperCase();
+    try {
+      const found = await findOrderWithItemsByTrackingOrNumber(cleanQuery);
+      if (!found) {
+        res.status(404).json({
+          error: 'No shipment or order matched that Tracking ID yet.',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        tracking: buildPublicOrderTrackingPayload(cleanQuery, found.order, found.items, found.supportEmail),
+      });
+    } catch (err) {
+      console.error('Public track-by-id GET error:', err);
+      res.status(500).json({ error: 'Unable to load live tracking progress right now.' });
+    }
+  });
 
   // POST keeps the customer's email out of URL history, referrer headers, and routine URL logs.
   app.post('/api/orders/lookup', orderLookupLimiter, async (req, res) => {
@@ -2111,6 +2255,19 @@ async function startServer() {
         updatedAt: order.updated_at,
         previewImage: order.items[0]?.product_image || null,
         previewTitle: order.items[0]?.product_title || 'Zebra Creation Order',
+        items: order.items.map((item): CustomerOrderItemSummary => ({
+          id: item.id,
+          productId: item.product_id,
+          variantId: item.variant_id,
+          productTitle: item.product_title,
+          productImage: item.product_image,
+          sku: item.sku,
+          size: item.size,
+          color: item.color,
+          quantity: Number(item.quantity),
+          unitPrice: Number(item.unit_price),
+          lineTotal: Number(item.line_total),
+        })),
       }));
       res.setHeader('Cache-Control', 'no-store');
       res.json({ orders });
@@ -2163,13 +2320,217 @@ async function startServer() {
     }
   });
 
+  // ---------------- Customer Saved US Shipping Addresses ----------------
+
+  function mapSavedAddress(row: DbCustomerAddress): SavedAddress {
+    return {
+      id: row.id,
+      label: row.label,
+      fullName: row.full_name,
+      phone: row.phone,
+      address: row.address,
+      city: row.city,
+      state: row.state,
+      zip: row.zip,
+      isDefault: Boolean(row.is_default),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  const savedAddressSchema = z.object({
+    id: z.string().trim().max(120).optional(),
+    label: z.string().trim().min(1, 'Please add an address label (e.g., Home or School).').max(40),
+    fullName: z.string().trim().min(2, 'Full name is required.').max(100),
+    phone: z.string().trim().max(30).optional().default(''),
+    address: z.string().trim().min(4, 'Street address is required.').max(200),
+    city: z.string().trim().min(2, 'City is required.').max(80),
+    state: z.string().trim().length(2, 'Please select a valid 2-letter US state.'),
+    zip: z.string().trim().regex(US_ZIP_REGEX, 'Please enter a valid US ZIP code (e.g., 10001).'),
+    isDefault: z.boolean().optional().default(false),
+  });
+
+  app.get('/api/customer/addresses', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const rows = await getCustomerAddresses(data.user.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ addresses: rows.map(mapSavedAddress) });
+    } catch (err) {
+      console.error('Customer addresses GET error:', err);
+      res.status(500).json({ error: 'Unable to load saved addresses right now.' });
+    }
+  });
+
+  app.post('/api/customer/addresses', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const parsed = savedAddressSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please check your shipping address details.' });
+      return;
+    }
+    const stateCode = parsed.data.state.toUpperCase();
+    if (!US_STATE_CODES.has(stateCode)) {
+      res.status(400).json({ error: 'We currently ship exclusively to the 50 US states and DC.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const saved = await saveCustomerAddress(data.user.id, {
+        id: parsed.data.id,
+        label: stripControlChars(parsed.data.label),
+        full_name: stripControlChars(parsed.data.fullName),
+        phone: stripControlChars(parsed.data.phone),
+        address: stripControlChars(parsed.data.address),
+        city: stripControlChars(parsed.data.city),
+        state: stateCode,
+        zip: parsed.data.zip.trim(),
+        is_default: parsed.data.isDefault,
+      });
+      const rows = await getCustomerAddresses(data.user.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        address: mapSavedAddress(saved),
+        addresses: rows.map(mapSavedAddress),
+      });
+    } catch (err) {
+      console.error('Customer addresses POST error:', err);
+      const msg = err instanceof Error ? err.message : 'Unable to save shipping address.';
+      const status = msg.includes('table missing') ? 503 : msg.includes('up to 10') ? 400 : 500;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/customer/addresses/:id/default', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const addressId = String(req.params.id ?? '').trim();
+    if (!addressId) {
+      res.status(400).json({ error: 'Address ID is required.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const updated = await setDefaultCustomerAddress(data.user.id, addressId);
+      if (!updated) {
+        res.status(404).json({ error: 'Saved address not found.' });
+        return;
+      }
+      const rows = await getCustomerAddresses(data.user.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ addresses: rows.map(mapSavedAddress) });
+    } catch (err) {
+      console.error('Customer address PATCH default error:', err);
+      res.status(500).json({ error: 'Unable to update default shipping address.' });
+    }
+  });
+
+  app.delete('/api/customer/addresses/:id', async (req, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({ error: 'Supabase Auth is not yet configured.' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const addressId = String(req.params.id ?? '').trim();
+    if (!addressId) {
+      res.status(400).json({ error: 'Address ID is required.' });
+      return;
+    }
+    try {
+      const sb = getSupabaseAdmin()!;
+      const { data, error } = await sb.auth.getUser(authHeader.slice(7).trim());
+      if (error || !data.user?.id) {
+        res.status(401).json({ error: 'Invalid or expired session.' });
+        return;
+      }
+      const deleted = await deleteCustomerAddress(data.user.id, addressId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Saved address not found.' });
+        return;
+      }
+      const rows = await getCustomerAddresses(data.user.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ addresses: rows.map(mapSavedAddress) });
+    } catch (err) {
+      console.error('Customer address DELETE error:', err);
+      res.status(500).json({ error: 'Unable to delete saved address.' });
+    }
+  });
+
   // ---------------- Product Reviews & Rating Breakdown ----------------
 
   function stripControlChars(value: string): string {
     return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
   }
 
+  function isSafeReviewPhotoUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 500) return false;
+    if (trimmed.startsWith('/media/uploads/')) {
+      return !trimmed.includes('..') && !/\s/.test(trimmed);
+    }
+    const supaUrl = process.env.SUPABASE_URL?.trim();
+    if (supaUrl) {
+      try {
+        const expected = new URL(supaUrl);
+        const candidate = new URL(trimmed);
+        return (
+          candidate.protocol === 'https:' &&
+          candidate.hostname === expected.hostname &&
+          candidate.pathname.startsWith('/storage/v1/object/public/product-media/')
+        );
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function mapPublicReview(row: DbProductReview): ProductReview {
+    const rawPhotos = Array.isArray(row.photo_urls) ? row.photo_urls : [];
     return {
       id: row.id,
       productId: row.product_id,
@@ -2179,6 +2540,7 @@ async function startServer() {
       fitFeedback: row.fit_feedback,
       title: row.title,
       comment: row.comment,
+      photoUrls: rawPhotos.filter((u) => typeof u === 'string' && u.trim().length > 0).slice(0, 4),
       verifiedPurchase: Boolean(row.verified_purchase),
       createdAt: row.created_at,
     };
@@ -2188,6 +2550,7 @@ async function startServer() {
     const totalReviews = reviews.length;
     const counts: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     let ratingSum = 0;
+    let photoCount = 0;
     let runsSmall = 0;
     let trueToSize = 0;
     let runsLarge = 0;
@@ -2196,6 +2559,7 @@ async function startServer() {
       const clamped = Math.min(5, Math.max(1, Math.round(review.rating))) as 1 | 2 | 3 | 4 | 5;
       counts[clamped] += 1;
       ratingSum += clamped;
+      if (review.photoUrls.length > 0) photoCount += 1;
       if (review.fitFeedback === 'runs_small') runsSmall += 1;
       else if (review.fitFeedback === 'true_to_size') trueToSize += 1;
       else if (review.fitFeedback === 'runs_large') runsLarge += 1;
@@ -2210,6 +2574,7 @@ async function startServer() {
     return {
       totalReviews,
       averageRating: totalReviews > 0 ? Math.round((ratingSum / totalReviews) * 10) / 10 : 0,
+      photoCount,
       breakdown,
       fitSummary: {
         runsSmall,
@@ -2227,6 +2592,7 @@ async function startServer() {
     fitFeedback: z.enum(['runs_small', 'true_to_size', 'runs_large']).nullable().optional().default(null),
     title: z.string().trim().min(3, 'Please add a short review headline.').max(120),
     comment: z.string().trim().min(10, 'Please share at least a sentence about your experience.').max(1500),
+    photoUrls: z.array(z.string().trim().max(500)).max(4, 'You can attach up to 4 photos per review.').optional().default([]),
   });
 
   app.get('/api/products/:productId/reviews', async (req, res) => {
@@ -2266,6 +2632,11 @@ async function startServer() {
       });
       return;
     }
+    const validPhotos = parsed.data.photoUrls.filter(Boolean);
+    if (validPhotos.some((u) => !isSafeReviewPhotoUrl(u))) {
+      res.status(400).json({ error: 'Review photos must be uploaded directly through the review photo uploader.' });
+      return;
+    }
     try {
       const product = await findPublishedProductById(productId);
       if (!product) {
@@ -2296,6 +2667,7 @@ async function startServer() {
         fit_feedback: parsed.data.fitFeedback ?? null,
         title: stripControlChars(parsed.data.title),
         comment: stripControlChars(parsed.data.comment),
+        photo_urls: validPhotos,
         verified_purchase: verifiedPurchase,
       });
 
@@ -3632,6 +4004,36 @@ async function startServer() {
     } catch (err) {
       console.error('Admin media upload error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to upload image.' });
+    }
+  });
+
+  app.post('/api/reviews/media', reviewPhotoUploadLimiter, async (req, res) => {
+    const parsed = mediaUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please upload a valid JPEG, PNG, WebP, or AVIF photo.' });
+      return;
+    }
+    try {
+      const cleanedB64 = parsed.data.dataBase64.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, '').trim();
+      const buffer = Buffer.from(cleanedB64, 'base64');
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Photo size must be under 5 MB.' });
+        return;
+      }
+      if (!matchesImageSignature(buffer, parsed.data.mimeType)) {
+        res.status(400).json({ error: 'Uploaded file signature does not match the declared image format.' });
+        return;
+      }
+      const uploaded = await uploadMediaAsset({
+        buffer,
+        mimeType: parsed.data.mimeType,
+        fileName: parsed.data.fileName,
+        folder: 'reviews',
+      });
+      res.status(201).json(uploaded);
+    } catch (err) {
+      console.error('Customer review media upload error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to upload review photo.' });
     }
   });
 

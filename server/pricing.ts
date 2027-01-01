@@ -14,6 +14,7 @@ import type {
   DbInventory,
   DbProduct,
   DbProductImage,
+  DbProductReview,
   DbProductVariant,
   DbPromoCode,
   DbStoreSettings,
@@ -134,6 +135,7 @@ export function hydrateProduct(
   rules: DbDiscountRule[],
   categories: DbCategory[],
   salesByProductId?: Map<string, number>,
+  reviews?: DbProductReview[],
 ): Product {
   const prodImages: ProductImage[] = images
     .filter((i) => i.product_id === product.id)
@@ -183,6 +185,39 @@ export function hydrateProduct(
 
   const uniqueSizes = Array.from(new Set(prodVariants.map((v) => v.size)));
   const uniqueColors = Array.from(new Set(prodVariants.map((v) => v.color)));
+
+  const prodReviews = Array.isArray(reviews)
+    ? reviews.filter((r) => r.product_id === product.id)
+    : [];
+  const reviewCount = prodReviews.length;
+  const ratingAverage =
+    reviewCount > 0
+      ? Math.round(
+          (prodReviews.reduce((sum, r) => sum + Math.min(5, Math.max(1, Number(r.rating) || 0)), 0) /
+            reviewCount) *
+            10,
+        ) / 10
+      : 0;
+  let trueToSizeCount = 0;
+  let runsSmallCount = 0;
+  let runsLargeCount = 0;
+  for (const r of prodReviews) {
+    if (r.fit_feedback === 'true_to_size') trueToSizeCount += 1;
+    else if (r.fit_feedback === 'runs_small') runsSmallCount += 1;
+    else if (r.fit_feedback === 'runs_large') runsLargeCount += 1;
+  }
+  const fitTotal = trueToSizeCount + runsSmallCount + runsLargeCount;
+  const trueToSizePercent = fitTotal > 0 ? Math.round((trueToSizeCount / fitTotal) * 100) : undefined;
+  let fitConsensusLabel: string | undefined;
+  if (fitTotal > 0) {
+    if (trueToSizeCount >= runsSmallCount && trueToSizeCount >= runsLargeCount) {
+      fitConsensusLabel = 'True to Size';
+    } else if (runsSmallCount >= runsLargeCount) {
+      fitConsensusLabel = 'Runs Slightly Small';
+    } else {
+      fitConsensusLabel = 'Runs Slightly Large';
+    }
+  }
 
   return {
     id: product.id,
@@ -242,6 +277,10 @@ export function hydrateProduct(
     dataSource: product.data_source,
     publishedAt: product.published_at ?? product.created_at,
     salesCount: salesByProductId?.get(product.id) ?? 0,
+    ratingAverage: reviewCount > 0 ? ratingAverage : undefined,
+    reviewCount: reviewCount > 0 ? reviewCount : undefined,
+    fitConsensusLabel,
+    trueToSizePercent,
   };
 }
 
