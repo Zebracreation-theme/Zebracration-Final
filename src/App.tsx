@@ -40,14 +40,22 @@ import { FavoritesDrawer } from './components/FavoritesDrawer';
 import { SearchModal } from './components/SearchModal';
 import { SizeGuideModal, SizeGuidePanel } from './components/SizeGuideModal';
 import { cleanFabricSummary, getProductFitProfile } from './data/sizeGuide';
-import { ProductReviewsSection } from './components/ProductReviewsSection';
 import { RecentlyViewedCarousel } from './components/RecentlyViewedCarousel';
-import { CollectionView } from './components/CollectionView';
-import { StyleHubView } from './components/StyleHubView';
-import { BackToSchoolView } from './components/BackToSchoolView';
 import { PaymentMethodsStrip } from './components/PaymentMethodsStrip';
 import { CookieConsent } from './components/CookieConsent';
 
+const ProductReviewsSection = lazy(() =>
+  import('./components/ProductReviewsSection').then((m) => ({ default: m.ProductReviewsSection })),
+);
+const CollectionView = lazy(() =>
+  import('./components/CollectionView').then((m) => ({ default: m.CollectionView })),
+);
+const StyleHubView = lazy(() =>
+  import('./components/StyleHubView').then((m) => ({ default: m.StyleHubView })),
+);
+const BackToSchoolView = lazy(() =>
+  import('./components/BackToSchoolView').then((m) => ({ default: m.BackToSchoolView })),
+);
 const CheckoutView = lazy(() =>
   import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView })),
 );
@@ -1636,44 +1644,50 @@ export function App() {
         )}
 
         {view.name === 'styles' && (
-          <StyleHubView
-            categories={categories}
-            products={products}
-            currentSeason={currentSeason}
-            onNavigate={navigate}
-          />
+          <Suspense fallback={null}>
+            <StyleHubView
+              categories={categories}
+              products={products}
+              currentSeason={currentSeason}
+              onNavigate={navigate}
+            />
+          </Suspense>
         )}
 
         {view.name === 'back-to-school' && (
-          <BackToSchoolView
-            products={products}
-            favorites={favoriteIds}
-            initialRole={view.role}
-            initialDesign={view.design}
-            initialGarment={view.garment}
-            onToggleFavorite={toggleFavorite}
-            onNavigate={navigate}
-            onQuickAdd={quickAddToCart}
-            loading={!catalogLoaded}
-            error={catalogError}
-            onRetry={loadCatalog}
-          />
+          <Suspense fallback={null}>
+            <BackToSchoolView
+              products={products}
+              favorites={favoriteIds}
+              initialRole={view.role}
+              initialDesign={view.design}
+              initialGarment={view.garment}
+              onToggleFavorite={toggleFavorite}
+              onNavigate={navigate}
+              onQuickAdd={quickAddToCart}
+              loading={!catalogLoaded}
+              error={catalogError}
+              onRetry={loadCatalog}
+            />
+          </Suspense>
         )}
 
         {view.name === 'collection' && (
-          <CollectionView
-            handle={view.handle}
-            categories={categories}
-            products={products}
-            hasOrderSalesData={hasOrderSalesData}
-            favorites={favoriteIds}
-            onToggleFavorite={toggleFavorite}
-            onNavigate={navigate}
-            onQuickAdd={quickAddToCart}
-            loading={!catalogLoaded}
-            error={catalogError}
-            onRetry={loadCatalog}
-          />
+          <Suspense fallback={null}>
+            <CollectionView
+              handle={view.handle}
+              categories={categories}
+              products={products}
+              hasOrderSalesData={hasOrderSalesData}
+              favorites={favoriteIds}
+              onToggleFavorite={toggleFavorite}
+              onNavigate={navigate}
+              onQuickAdd={quickAddToCart}
+              loading={!catalogLoaded}
+              error={catalogError}
+              onRetry={loadCatalog}
+            />
+          </Suspense>
         )}
 
         {view.name === 'product' && (
@@ -2022,11 +2036,13 @@ export function App() {
               )}
 
               {activeProduct && (
-                <ProductReviewsSection
-                  productId={activeProduct.id}
-                  productTitle={activeProduct.title}
-                  onSummaryChange={setReviewSummary}
-                />
+                <Suspense fallback={null}>
+                  <ProductReviewsSection
+                    productId={activeProduct.id}
+                    productTitle={activeProduct.title}
+                    onSummaryChange={setReviewSummary}
+                  />
+                </Suspense>
               )}
 
               {activeProduct && relatedProducts.length > 0 && (
@@ -2375,7 +2391,7 @@ export function App() {
                 )}
                 {view.handle === 'privacy-policy' && (
                   <>
-                    <p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date and the legal business name/address before launch.</p>
+                    <p><strong>Effective date:</strong> To be confirmed. TODO: business owner must approve the effective date and provide the legal business name/address before launch.</p>
                     <h2>Information we collect</h2>
                     <p>When you use the store, we may process information you provide, including your name, email address, phone number, account profile, shipping address, order details, newsletter subscription, support messages, reviews, and any photos you submit with a review.</p>
                     <p>Checkout is handled by the payment method you select. The store receives payment status and transaction references needed to process orders; payment providers handle payment-card details.</p>
@@ -2391,7 +2407,7 @@ export function App() {
                 )}
                 {view.handle === 'terms-and-conditions' && (
                   <>
-                    <p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date, governing law, and legal business identity before launch.</p>
+                    <p><strong>Effective date:</strong> To be confirmed. TODO: business owner/legal reviewer must approve the effective date, governing law, and legal business identity before launch.</p>
                     <h2>Using this store</h2>
                     <p>These terms apply to your use of the Zebra Creation storefront and purchases made through it. By placing an order, you confirm that the information you provide is accurate and that you are authorized to use the selected payment method.</p>
                     <h2>Products, prices, and orders</h2>

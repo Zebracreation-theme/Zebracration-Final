@@ -952,7 +952,7 @@ export function renderSeoHtml(
         <h1>${escapeHtml(policy.h1)}</h1>
         <p>${escapeHtml(policy.description)}</p>
         ${policyKey === 'privacy-policy' || policyKey === 'terms-and-conditions'
-          ? `<p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date and the legal business name/address before launch.</p>`
+          ? `<p><strong>Effective date:</strong> To be confirmed. TODO: business owner must approve the effective date and provide the legal business name/address before launch.</p>`
           : ''}
         ${sections}
       </main>`;

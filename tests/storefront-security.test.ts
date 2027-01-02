@@ -804,6 +804,8 @@ test('Terms is crawlable, sitemap-listed, and unknown routes return a real noind
   const terms = renderSeoHtml(template, '/policies/terms-and-conditions', state, 'zebracreation.store', 'https');
   assert.equal(terms.statusCode, 200);
   assert.match(terms.html, /<title>Terms &amp; Conditions \| Zebra Creation<\/title>/);
+  assert.match(terms.html, /Effective date:<\/strong> To be confirmed/);
+  assert.doesNotMatch(terms.html, /January 2, 2027/);
   assert.match(terms.html, /governing jurisdiction/);
 
   const notFound = renderSeoHtml(template, '/missing-launch-route', state, 'zebracreation.store', 'https');
