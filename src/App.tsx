@@ -46,6 +46,7 @@ import { CollectionView } from './components/CollectionView';
 import { StyleHubView } from './components/StyleHubView';
 import { BackToSchoolView } from './components/BackToSchoolView';
 import { PaymentMethodsStrip } from './components/PaymentMethodsStrip';
+import { CookieConsent } from './components/CookieConsent';
 
 const CheckoutView = lazy(() =>
   import('./components/CheckoutView').then((m) => ({ default: m.CheckoutView })),
@@ -102,6 +103,7 @@ function parseRouteFromLocation(): AppView {
   const path = window.location.pathname;
   const params = new URLSearchParams(window.location.search);
 
+  if (path === '/') return { name: 'home' };
   if (path === '/admin' || path.startsWith('/admin/')) return { name: 'admin' };
   if (path === '/auth/callback' || path === '/auth/callback/') return { name: 'account' };
   if (path === '/login' || path === '/login/') return { name: 'account', initialTab: 'login' };
@@ -120,11 +122,11 @@ function parseRouteFromLocation(): AppView {
   }
   if (path === '/size-guide' || path === '/size-guide/') return { name: 'size-guide' };
   if (path === '/contact') return { name: 'contact' };
-  const policyMatch = path.match(/^\/policies\/(shipping-policy|refund-policy|privacy-policy)\/?$/);
+  const policyMatch = path.match(/^\/policies\/(shipping-policy|refund-policy|privacy-policy|terms-and-conditions)\/?$/);
   if (policyMatch) {
     return {
       name: 'policy',
-      handle: policyMatch[1] as 'shipping-policy' | 'refund-policy' | 'privacy-policy',
+      handle: policyMatch[1] as 'shipping-policy' | 'refund-policy' | 'privacy-policy' | 'terms-and-conditions',
     };
   }
   const prodMatch = path.match(/^\/products\/([^/]+)\/?$/);
@@ -145,7 +147,7 @@ function parseRouteFromLocation(): AppView {
     }
     return { name: 'collection', handle: redirected };
   }
-  return { name: 'home' };
+  return { name: 'not-found' };
 }
 
 function pathForView(view: AppView): string {
@@ -185,6 +187,8 @@ function pathForView(view: AppView): string {
       return '/size-guide';
     case 'policy':
       return `/policies/${view.handle}`;
+    case 'not-found':
+      return window.location.pathname;
   }
 }
 
@@ -235,11 +239,13 @@ function syncHeadSeo(
   setMetaTag('property', 'og:description', description);
   setMetaTag('property', 'og:url', canonicalUrl);
   setMetaTag('property', 'og:image', resolvedImage);
+  setMetaTag('property', 'og:image:alt', 'Zebra Creation fashion and apparel');
   setMetaTag('property', 'og:locale', 'en_US');
   setMetaTag('property', 'og:type', canonicalPath.startsWith('/products/') ? 'product' : 'website');
   setMetaTag('name', 'twitter:title', title);
   setMetaTag('name', 'twitter:description', description);
   setMetaTag('name', 'twitter:image', resolvedImage);
+  setMetaTag('name', 'twitter:image:alt', 'Zebra Creation fashion and apparel');
 
   setHeadLink('canonical', canonicalUrl);
   setHeadLink('alternate', canonicalUrl, 'en-US');
@@ -277,6 +283,7 @@ export function App() {
   const [contactEmail, setContactEmail] = useState('');
   const [contactSubject, setContactSubject] = useState('');
   const [contactMessage, setContactMessage] = useState('');
+  const [contactWebsite, setContactWebsite] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
   const [stockNotice, setStockNotice] = useState<string | null>(null);
   const [supabaseConfigured, setSupabaseConfigured] = useState(false);
@@ -984,15 +991,25 @@ export function App() {
         '/contact',
       );
     } else if (view.name === 'policy') {
-      const policyTitleMap: Record<'shipping-policy' | 'refund-policy' | 'privacy-policy', string> = {
+      const policyTitleMap: Record<'shipping-policy' | 'refund-policy' | 'privacy-policy' | 'terms-and-conditions', string> = {
         'shipping-policy': 'US Shipping Policy & Delivery Timelines | Zebra Creation',
         'refund-policy': 'Returns, Exchanges & Refund Policy | Zebra Creation',
         'privacy-policy': 'Privacy Policy & Customer Data Protection | Zebra Creation',
+        'terms-and-conditions': 'Terms & Conditions | Zebra Creation',
       };
       syncHeadSeo(
         policyTitleMap[view.handle],
-        'Review Zebra Creation US store policies, shipping timelines, returns, and customer protections.',
+        view.handle === 'terms-and-conditions'
+          ? 'Review the terms for using the Zebra Creation storefront, placing orders, payment, fulfillment, and returns.'
+          : 'Review Zebra Creation US store policies, shipping timelines, returns, and customer protections.',
         `/policies/${view.handle}`,
+      );
+    } else if (view.name === 'not-found') {
+      syncHeadSeo(
+        'Page Not Found | Zebra Creation',
+        'The page you requested could not be found. Browse current Zebra Creation styles.',
+        window.location.pathname,
+        true,
       );
     } else if (view.name === 'home') {
       syncHeadSeo(
@@ -1012,12 +1029,14 @@ export function App() {
         email: contactEmail.trim(),
         subject: contactSubject.trim(),
         message: contactMessage.trim(),
+        website: contactWebsite,
       });
       setContactSent(true);
       setContactName('');
       setContactEmail('');
       setContactSubject('');
       setContactMessage('');
+      setContactWebsite('');
     } catch (err) {
       setContactError(err instanceof Error ? err.message : 'Unable to send message.');
     }
@@ -2254,7 +2273,17 @@ export function App() {
                   onSubmit={handleContactSubmit}
                   style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
                 >
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <input
+                    className="zc-honeypot"
+                    type="text"
+                    name="website"
+                    value={contactWebsite}
+                    onChange={(e) => setContactWebsite(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                  />
+                  <div className="zc-contact-fields">
                     <input
                       type="text"
                       required
@@ -2316,6 +2345,7 @@ export function App() {
                 {view.handle === 'shipping-policy' && 'Shipping Policy'}
                 {view.handle === 'refund-policy' && 'Refund Policy'}
                 {view.handle === 'privacy-policy' && 'Privacy Policy'}
+                {view.handle === 'terms-and-conditions' && 'Terms & Conditions'}
               </h1>
               <div style={{ color: 'var(--zc-muted)', fontSize: '1rem', lineHeight: 1.8 }}>
                 {view.handle === 'shipping-policy' && (
@@ -2344,12 +2374,50 @@ export function App() {
                   </>
                 )}
                 {view.handle === 'privacy-policy' && (
-                  <p>
-                    Zebra Creation respects your privacy. Payment card details are processed
-                    directly by PayPal, Stripe, or Payoneer and are never stored on our servers.
-                  </p>
+                  <>
+                    <p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date and the legal business name/address before launch.</p>
+                    <h2>Information we collect</h2>
+                    <p>When you use the store, we may process information you provide, including your name, email address, phone number, account profile, shipping address, order details, newsletter subscription, support messages, reviews, and any photos you submit with a review.</p>
+                    <p>Checkout is handled by the payment method you select. The store receives payment status and transaction references needed to process orders; payment providers handle payment-card details.</p>
+                    <p>Essential browser storage may be used to maintain shopping-cart, favorites, recently viewed items, and customer authentication state. Optional analytics are disabled unless you choose to allow them in Cookie Preferences.</p>
+                    <h2>How information is used and shared</h2>
+                    <p>We use information to operate customer accounts, accept and fulfill orders, provide shipment updates, respond to support requests, moderate reviews, send requested newsletter communications, prevent abuse, and meet applicable legal obligations.</p>
+                    <p>Information is shared with service providers only as needed to provide the store, including the hosted database and authentication service, the payment provider selected at checkout, and shipping or tracking providers when needed to fulfill an order. Their handling is governed by their own terms and privacy notices.</p>
+                    <h2>Retention, security, and your choices</h2>
+                    <p>We retain records for as long as needed to provide the services, maintain order and accounting records, resolve disputes, and meet legal obligations. You may unsubscribe from marketing emails and contact us to request access, correction, or deletion, subject to records we must retain.</p>
+                    <p>We use access controls and service-provider safeguards, but no online service can guarantee absolute security. Cookie Preferences can be changed from the site footer at any time.</p>
+                    <p>TODO: business owner/legal reviewer must confirm jurisdictions served, legal basis and rights process, retention periods, business contact details, provider list, and any state-specific disclosures before publication.</p>
+                  </>
+                )}
+                {view.handle === 'terms-and-conditions' && (
+                  <>
+                    <p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date, governing law, and legal business identity before launch.</p>
+                    <h2>Using this store</h2>
+                    <p>These terms apply to your use of the Zebra Creation storefront and purchases made through it. By placing an order, you confirm that the information you provide is accurate and that you are authorized to use the selected payment method.</p>
+                    <h2>Products, prices, and orders</h2>
+                    <p>Product images and descriptions are provided to help identify each item; colors may vary by display. Prices are shown in US dollars. Taxes, shipping charges, and availability are calculated at checkout. An order is subject to verification and acceptance; we may contact you if information is incomplete or an item cannot be supplied. A payment authorization or order receipt does not by itself guarantee shipment.</p>
+                    <h2>Payment, production, and delivery</h2>
+                    <p>Payments are processed by the payment provider selected at checkout. Many items are made to order. Production, shipping, and carrier estimates are estimates rather than guaranteed delivery dates. See our <button type="button" className="zc-inline-link" onClick={() => navigate({ name: 'policy', handle: 'shipping-policy' })}>Shipping Policy</button> for current information.</p>
+                    <h2>Returns and cancellations</h2>
+                    <p>Returns, exchanges, damaged items, and cancellations are handled under the current <button type="button" className="zc-inline-link" onClick={() => navigate({ name: 'policy', handle: 'refund-policy' })}>Refund Policy</button>. Contact support with your order number before sending an item back.</p>
+                    <h2>Accounts and submitted content</h2>
+                    <p>You are responsible for keeping your account credentials private and for activity performed through your account. Do not submit unlawful, misleading, abusive, or infringing content. Reviews and images may be moderated or removed when they violate these terms or applicable law.</p>
+                    <h2>Changes and legal review</h2>
+                    <p>We may update product information and these terms as the store changes. TODO: legal review is required to define governing jurisdiction, dispute resolution, warranty disclaimers, liability limits, cancellation rules, and any mandatory consumer disclosures before launch.</p>
+                  </>
                 )}
               </div>
+            </div>
+          </section>
+        )}
+
+        {view.name === 'not-found' && (
+          <section className="zc-section zc-scheme-paper">
+            <div className="zc-container zc-empty-state" style={{ maxWidth: 720, textAlign: 'center' }}>
+              <p className="zc-eyebrow">404 · Page not found</p>
+              <h1 className="zc-heading" style={{ margin: '12px 0' }}>This page isn’t here</h1>
+              <p>The address may be outdated or the page may have moved.</p>
+              <button type="button" className="zc-btn" onClick={() => navigate({ name: 'home' })}>Return to the store</button>
             </div>
           </section>
         )}
@@ -2384,6 +2452,7 @@ export function App() {
       </main>
 
       <Footer onNavigate={navigate} />
+      <CookieConsent pathname={view.name === 'track' ? '/track' : pathForView(view).split('?')[0]} />
 
       <CartDrawer
         open={cartOpen}

@@ -99,6 +99,12 @@ const POLICY_SEO_MAP: Record<string, { title: string; h1: string; description: s
     description:
       'How Zebra Creation protects customer accounts, checkout details, and order records across the United States.',
   },
+  'terms-and-conditions': {
+    title: 'Terms & Conditions | Zebra Creation',
+    h1: 'Terms & Conditions',
+    description:
+      'Terms for using the Zebra Creation storefront, product listings, orders, payment, fulfillment, and returns.',
+  },
 };
 
 export function resolveBaseUrl(reqHost: string | undefined, proto: string | undefined): string {
@@ -229,6 +235,7 @@ export function buildSitemapXml(state: LocalStoreState, reqHost?: string, proto?
     { loc: `${baseUrl}/policies/shipping-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
     { loc: `${baseUrl}/policies/refund-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
     { loc: `${baseUrl}/policies/privacy-policy`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
+    { loc: `${baseUrl}/policies/terms-and-conditions`, lastmod: today, priority: '0.4', changefreq: 'yearly' },
   ];
 
   const seenSlugs = new Set(['all', 'styles', 'back-to-school']);
@@ -867,10 +874,87 @@ export function renderSeoHtml(
       title = policy.title;
       description = policy.description;
       canonical = `${baseUrl}/policies/${encodeURIComponent(policyKey)}`;
+      const policySections: Record<string, Array<{ heading: string; paragraphs: string[] }>> = {
+        'privacy-policy': [
+          {
+            heading: 'Information we collect',
+            paragraphs: [
+              'When you use the store, we may process information you provide, including your name, email address, phone number, account profile, shipping address, order details, newsletter subscription, support messages, reviews, and any photos you submit with a review.',
+              'Checkout is handled by the payment method you select. The store receives payment status and transaction references needed to process orders; payment providers handle payment-card details.',
+              'Essential browser storage may be used to maintain shopping-cart, favorites, recently viewed items, and customer authentication state. Optional analytics are disabled unless you choose to allow them in Cookie Preferences.',
+            ],
+          },
+          {
+            heading: 'How information is used and shared',
+            paragraphs: [
+              'We use information to operate customer accounts, accept and fulfill orders, provide shipment updates, respond to support requests, moderate reviews, send requested newsletter communications, prevent abuse, and meet applicable legal obligations.',
+              'Information is shared with service providers only as needed to provide the store, including the hosted database and authentication service, the payment provider selected at checkout, and shipping or tracking providers when needed to fulfill an order. Their handling is governed by their own terms and privacy notices.',
+            ],
+          },
+          {
+            heading: 'Retention, security, and your choices',
+            paragraphs: [
+              'We retain records for as long as needed to provide the services, maintain order and accounting records, resolve disputes, and meet legal obligations. You may unsubscribe from marketing emails and contact us to request access, correction, or deletion, subject to records we must retain.',
+              'We use access controls and service-provider safeguards, but no online service can guarantee absolute security. Cookie Preferences can be changed from the site footer at any time.',
+              'TODO: business owner/legal reviewer must confirm jurisdictions served, legal basis and rights process, retention periods, business contact details, provider list, and any state-specific disclosures before publication.',
+            ],
+          },
+        ],
+        'terms-and-conditions': [
+          {
+            heading: 'Using this store',
+            paragraphs: [
+              'These terms apply to your use of the Zebra Creation storefront and purchases made through it. By placing an order, you confirm that the information you provide is accurate and that you are authorized to use the selected payment method.',
+            ],
+          },
+          {
+            heading: 'Products, prices, and orders',
+            paragraphs: [
+              'Product images and descriptions are provided to help identify each item; colors may vary by display. Prices are shown in US dollars. Taxes, shipping charges, and availability are calculated at checkout. An order is subject to verification and acceptance; we may contact you if information is incomplete or an item cannot be supplied. A payment authorization or order receipt does not by itself guarantee shipment.',
+            ],
+          },
+          {
+            heading: 'Payment, production, and delivery',
+            paragraphs: [
+              'Payments are processed by the payment provider selected at checkout. Many items are made to order. Production, shipping, and carrier estimates are estimates rather than guaranteed delivery dates. See the Shipping Policy for current information.',
+            ],
+          },
+          {
+            heading: 'Returns and cancellations',
+            paragraphs: [
+              'Returns, exchanges, damaged items, and cancellations are handled under the current Refund Policy. Contact support with your order number before sending an item back.',
+            ],
+          },
+          {
+            heading: 'Accounts and submitted content',
+            paragraphs: [
+              'You are responsible for keeping your account credentials private and for activity performed through your account. Do not submit unlawful, misleading, abusive, or infringing content. Reviews and images may be moderated or removed when they violate these terms or applicable law.',
+            ],
+          },
+          {
+            heading: 'Changes and legal review',
+            paragraphs: [
+              'We may update product information and these terms as the store changes. TODO: legal review is required to define governing jurisdiction, dispute resolution, warranty disclaimers, liability limits, cancellation rules, and any mandatory consumer disclosures before launch.',
+            ],
+          },
+        ],
+      };
+      const sections = (policySections[policyKey] ?? [])
+        .map(
+          (section) =>
+            `<section><h2>${escapeHtml(section.heading)}</h2>${section.paragraphs
+              .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
+              .join('')}</section>`,
+        )
+        .join('');
       initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
         ${renderDepartmentNavHtml()}
         <h1>${escapeHtml(policy.h1)}</h1>
         <p>${escapeHtml(policy.description)}</p>
+        ${policyKey === 'privacy-policy' || policyKey === 'terms-and-conditions'
+          ? `<p><strong>Effective date:</strong> January 2, 2027. TODO: confirm the effective date and the legal business name/address before launch.</p>`
+          : ''}
+        ${sections}
       </main>`;
     } else {
       robots = 'noindex, follow';
@@ -1317,7 +1401,7 @@ export function renderSeoHtml(
         </main>`;
       }
     }
-  } else {
+  } else if (pathname === '/') {
     jsonLdBlocks.push({
       '@context': 'https://schema.org',
       '@type': 'Organization',
@@ -1372,6 +1456,18 @@ export function renderSeoHtml(
       <p>${escapeHtml(description)}</p>
       ${renderProductLinksHtml(publishedProducts, state, salesByProductId)}
     </main>`;
+  } else {
+    robots = 'noindex, follow';
+    statusCode = 404;
+    title = 'Page Not Found | Zebra Creation';
+    description = 'The page you requested could not be found. Browse current Zebra Creation styles.';
+    canonical = `${baseUrl}${pathname}`;
+    initialContentHtml = `<main class="zc-container" style="padding:48px 28px">
+      ${renderDepartmentNavHtml()}
+      <h1>Page Not Found</h1>
+      <p>The address may be outdated or the page may have moved.</p>
+      <p><a href="/collections/all">Browse all live Zebra Creation styles</a></p>
+    </main>`;
   }
 
   const headInjection = [
@@ -1389,12 +1485,14 @@ export function renderSeoHtml(
     `<meta property="og:type" content="${productMatch ? 'product' : 'website'}" />`,
     `<meta property="og:url" content="${escapeHtml(canonical)}" />`,
     `<meta property="og:image" content="${escapeHtml(ogImage)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtml(ogImageAlt)}" />`,
     `<meta property="og:locale" content="en_US" />`,
     `<meta property="og:site_name" content="Zebra Creation" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     `<meta name="twitter:image" content="${escapeHtml(ogImage)}" />`,
+    `<meta name="twitter:image:alt" content="${escapeHtml(ogImageAlt)}" />`,
     ...extraMetaTags,
     ...jsonLdBlocks.map(
       (block) =>

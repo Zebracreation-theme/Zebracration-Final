@@ -1,0 +1,16 @@
+{
+  "name": "Zebra Creation",
+  "short_name": "Zebra Creation",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fffcf8",
+  "theme_color": "#ffeeD6",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -463,12 +463,12 @@ export const storefrontApi = {
   getGeoStatus: () =>
     apiFetch<{ allowed: boolean; country: string; enforced: boolean }>('/api/geo-status'),
   getCatalog: () => apiFetch<CatalogResponse>('/api/storefront/catalog'),
-  subscribeNewsletter: (email: string) =>
+  subscribeNewsletter: (email: string, website = '') =>
     apiFetch<{ ok: boolean }>('/api/storefront/newsletter', {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, website }),
     }),
-  sendContact: (payload: { name: string; email: string; subject: string; message: string }) =>
+  sendContact: (payload: { name: string; email: string; subject: string; message: string; website?: string }) =>
     apiFetch<{ ok: boolean }>('/api/storefront/contact', {
       method: 'POST',
       body: JSON.stringify(payload),

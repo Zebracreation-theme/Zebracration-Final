@@ -12,6 +12,8 @@ interface FooterProps {
 
 export function Footer({ onNavigate }: FooterProps) {
   const [email, setEmail] = useState('');
+  const [newsletterError, setNewsletterError] = useState<string | null>(null);
+  const [website, setWebsite] = useState('');
   const [subscribed, setSubscribed] = useState(false);
   const [trackingIdInput, setTrackingIdInput] = useState('');
   const [trackingError, setTrackingError] = useState<string | null>(null);
@@ -36,14 +38,15 @@ export function Footer({ onNavigate }: FooterProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) return;
+    setNewsletterError(null);
     try {
-      await storefrontApi.subscribeNewsletter(email.trim());
-    } catch {
-      // keep UX clean
+      await storefrontApi.subscribeNewsletter(email.trim(), website);
+      setSubscribed(true);
+      setEmail('');
+      setWebsite('');
+    } catch (err) {
+      setNewsletterError(err instanceof Error ? err.message : 'Unable to subscribe right now. Please try again.');
     }
-    setSubscribed(true);
-    setEmail('');
   };
 
   return (
@@ -78,6 +81,16 @@ export function Footer({ onNavigate }: FooterProps) {
             ) : (
               <form className="zc-newsletter-form" onSubmit={handleSubmit}>
                 <input
+                  className="zc-honeypot"
+                  type="text"
+                  name="website"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                />
+                <input
                   type="email"
                   required
                   value={email}
@@ -91,6 +104,7 @@ export function Footer({ onNavigate }: FooterProps) {
                 </button>
               </form>
             )}
+            {newsletterError && <p className="zc-form-error" role="alert">{newsletterError}</p>}
           </div>
 
           <div>
@@ -141,6 +155,8 @@ export function Footer({ onNavigate }: FooterProps) {
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'shipping-policy' })}>Shipping Policy</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'refund-policy' })}>Refund Policy</button></li>
               <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'privacy-policy' })}>Privacy Policy</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => onNavigate({ name: 'policy', handle: 'terms-and-conditions' })}>Terms &amp; Conditions</button></li>
+              <li><button type="button" className="zc-footer__link" onClick={() => window.dispatchEvent(new Event('zc:open-cookie-settings'))}>Cookie Preferences</button></li>
             </ul>
           </div>
         </div>

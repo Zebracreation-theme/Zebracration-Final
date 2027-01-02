@@ -768,4 +768,5 @@ export type AppView =
   | { name: 'admin' }
   | { name: 'contact' }
   | { name: 'size-guide' }
-  | { name: 'policy'; handle: 'shipping-policy' | 'refund-policy' | 'privacy-policy' };
+  | { name: 'policy'; handle: 'shipping-policy' | 'refund-policy' | 'privacy-policy' | 'terms-and-conditions' }
+  | { name: 'not-found' };

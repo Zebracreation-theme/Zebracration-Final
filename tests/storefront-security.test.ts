@@ -792,3 +792,42 @@ test('customer and admin authentication use separate, appropriately sized retry 
   assert.doesNotMatch(source, /\/api\/auth\/customer\/login', authLimiter/);
   assert.doesNotMatch(source, /\/api\/auth\/login', authLimiter/);
 });
+
+test('Terms is crawlable, sitemap-listed, and unknown routes return a real noindex 404', () => {
+  const state = createInitialSeedState();
+  const template = '<!doctype html><html><head><!--SSR_SEO_HEAD--><!--/SSR_SEO_HEAD--></head><body><!--SSR_SEO_NOSCRIPT--></body></html>';
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /if \(path === '\/'\) return \{ name: 'home' \}/);
+  const sitemap = buildSitemapXml(state, 'zebracreation.store', 'https');
+  assert.match(sitemap, /https:\/\/zebracreation\.store\/policies\/terms-and-conditions/);
+  assert.doesNotMatch(sitemap, /\/(admin|account|checkout)(?:\/|<)/);
+  const terms = renderSeoHtml(template, '/policies/terms-and-conditions', state, 'zebracreation.store', 'https');
+  assert.equal(terms.statusCode, 200);
+  assert.match(terms.html, /<title>Terms &amp; Conditions \| Zebra Creation<\/title>/);
+  assert.match(terms.html, /governing jurisdiction/);
+
+  const notFound = renderSeoHtml(template, '/missing-launch-route', state, 'zebracreation.store', 'https');
+  assert.equal(notFound.statusCode, 404);
+  assert.equal(notFound.robots, 'noindex, follow');
+  assert.match(notFound.html, /<h1>Page Not Found<\/h1>/);
+  assert.match(notFound.html, /content="noindex, follow"/);
+});
+
+test('public contact and newsletter endpoints isolate spam with honeypots and dedicated limits', () => {
+  const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(source, /app\.post\('\/api\/storefront\/newsletter', newsletterLimiter/);
+  assert.match(source, /app\.post\('\/api\/storefront\/contact', contactFormLimiter/);
+  assert.match(source, /if \(parsed\.data\.website\.trim\(\)\)/);
+  assert.match(source, /website: z\.string\(\)\.max\(500\)\.optional\(\)\.default\(''\)/);
+});
+
+test('analytics requires stored opt-in and a valid public measurement ID', () => {
+  const source = readFileSync(new URL('../src/lib/analytics.ts', import.meta.url), 'utf8');
+  assert.match(source, /if \(!hasAnalyticsConsent\(\) \|\| !\/\^G-\[A-Z0-9\]\+\$\/i\.test\(GA_MEASUREMENT_ID\)\)/);
+  assert.match(source, /VITE_GA_MEASUREMENT_ID/);
+  assert.match(source, /G-\[A-Z0-9\]\+/);
+  assert.match(source, /analytics_storage: 'denied'/);
+  assert.match(source, /getElementById\('zc-google-analytics'\)\?\.remove\(\)/);
+  assert.match(source, /delete window\.gtag/);
+  assert.match(source, /analytics_storage: 'granted'/);
+});

@@ -1,16 +1,16 @@
 import heroBannerImg from '../assets/images/hero_banner_1798357958610.webp';
-import editorialSchoolDayImg from '../assets/images/editorial_school_day_1798357959373.jpg';
-import editorialWhyUsImg from '../assets/images/editorial_why_us_1798357959735.jpg';
-import scienceDressImg from '../assets/images/product_science_dress_1798357960404.jpg';
-import mathDressImg from '../assets/images/product_math_dress_1798357960416.jpg';
-import englishDressImg from '../assets/images/product_english_dress_1798357974617.jpg';
-import artSkirtImg from '../assets/images/product_art_skirt_1798357974838.jpg';
-import historyDressImg from '../assets/images/product_history_dress_1798357989170.jpg';
-import occasionBlushImg from '../assets/images/product_occasion_blush_1798357974439.jpg';
-import occasionLilacImg from '../assets/images/product_occasion_lilac_1798357974356.jpg';
-import occasionCreamImg from '../assets/images/product_occasion_cream_1798357990132.jpg';
-import occasionPlumImg from '../assets/images/product_occasion_plum_1798358010587.jpg';
-import occasionPalazzoImg from '../assets/images/product_occasion_palazzo_1798357961334.jpg';
+import editorialSchoolDayImg from '../assets/images/editorial_school_day_1798357959373.webp';
+import editorialWhyUsImg from '../assets/images/editorial_why_us_1798357959735.webp';
+import scienceDressImg from '../assets/images/product_science_dress_1798357960404.webp';
+import mathDressImg from '../assets/images/product_math_dress_1798357960416.webp';
+import englishDressImg from '../assets/images/product_english_dress_1798357974617.webp';
+import artSkirtImg from '../assets/images/product_art_skirt_1798357974838.webp';
+import historyDressImg from '../assets/images/product_history_dress_1798357989170.webp';
+import occasionBlushImg from '../assets/images/product_occasion_blush_1798357974439.webp';
+import occasionLilacImg from '../assets/images/product_occasion_lilac_1798357974356.webp';
+import occasionCreamImg from '../assets/images/product_occasion_cream_1798357990132.webp';
+import occasionPlumImg from '../assets/images/product_occasion_plum_1798358010587.webp';
+import occasionPalazzoImg from '../assets/images/product_occasion_palazzo_1798357961334.webp';
 
 export const EDITORIAL_MEDIA = {
   heroBanner: heroBannerImg,

@@ -199,10 +199,27 @@ async function startServer() {
   );
 
   // Security headers (kept iframe-friendly for AI Studio preview)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const secureRequest = req.secure || forwardedProto === 'https';
+    if (IS_PROD && !secureRequest) {
+      const configuredUrl = process.env.APP_URL?.trim();
+      const secureOrigin =
+        configuredUrl && /^https:\/\//i.test(configuredUrl)
+          ? configuredUrl.replace(/\/+$/, '')
+          : sanitizeOriginParts('https', (req.headers['x-forwarded-host'] as string) || req.get('host'), PORT);
+      res.redirect(308, new URL(req.originalUrl, secureOrigin).toString());
+      return;
+    }
+    if (IS_PROD && secureRequest) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
     next();
   });
 
@@ -210,6 +227,20 @@ async function startServer() {
   app.use(['/api/auth', '/api/admin', '/api/customer'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
+  });
+  const newsletterLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many newsletter requests. Please try again later.' },
+  });
+  const contactFormLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many contact requests. Please try again in 15 minutes.' },
   });
 
   // Rate limiters
@@ -720,35 +751,48 @@ async function startServer() {
   });
 
   // Public Newsletter & Contact
-  app.post('/api/storefront/newsletter', async (req, res) => {
-    const schema = z.object({ email: z.string().email().max(180) });
+  app.post('/api/storefront/newsletter', newsletterLimiter, async (req, res) => {
+    const schema = z.object({
+      email: z.string().trim().email().max(180),
+      website: z.string().max(500).optional().default(''),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please provide a valid email address.' });
       return;
     }
+    if (parsed.data.website.trim()) {
+      res.status(202).json({ ok: true });
+      return;
+    }
     try {
-      await saveNewsletterSubscriber(parsed.data.email);
+      await saveNewsletterSubscriber(parsed.data.email.toLowerCase());
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to subscribe right now.' });
     }
   });
 
-  app.post('/api/storefront/contact', async (req, res) => {
+  app.post('/api/storefront/contact', contactFormLimiter, async (req, res) => {
     const schema = z.object({
       name: z.string().trim().min(1).max(120),
       email: z.string().trim().email().max(180),
       subject: z.string().trim().max(200).optional().default(''),
       message: z.string().trim().min(3).max(4000),
+      website: z.string().max(500).optional().default(''),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please complete all required fields.' });
       return;
     }
+    if (parsed.data.website.trim()) {
+      res.status(202).json({ ok: true });
+      return;
+    }
     try {
-      await saveContactMessage(parsed.data);
+      const { website: _website, ...contactMessage } = parsed.data;
+      await saveContactMessage(contactMessage);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to send message right now.' });

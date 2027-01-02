@@ -1941,6 +1941,13 @@ summary:focus-visible {
 }
 
 @media (max-width: 640px) {
+  .zc-header__inner {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .zc-logo__text {
+    display: none;
+  }
   .zc-container {
     padding: 0 18px;
   }
@@ -7255,6 +7262,104 @@ summary:focus-visible {
   }
   .zc-admin-login-card {
     padding: 20px;
+  }
+}
+
+.zc-cookie-consent {
+  position: fixed;
+  z-index: 120;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  width: min(720px, calc(100vw - 40px));
+  padding: 20px 22px;
+  border: 1px solid rgba(23, 20, 23, 0.18);
+  border-radius: 18px;
+  background: var(--zc-paper);
+  color: var(--zc-ink);
+  box-shadow: 0 16px 48px rgba(23, 20, 23, 0.22);
+}
+
+.zc-cookie-consent__copy {
+  max-width: 440px;
+}
+
+.zc-cookie-consent__copy strong {
+  font-size: 1rem;
+}
+
+.zc-cookie-consent__copy p {
+  margin: 5px 0 0;
+  color: var(--zc-graphite);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.zc-cookie-consent__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.zc-honeypot {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.zc-form-error {
+  margin: 8px 0 0;
+  color: #861b2c;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.zc-inline-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #76155e;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.zc-contact-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .zc-cookie-consent {
+    right: 12px;
+    bottom: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    width: calc(100vw - 24px);
+    padding: 16px;
+  }
+  .zc-cookie-consent__actions {
+    justify-content: stretch;
+  }
+  .zc-cookie-consent__actions .zc-btn {
+    flex: 1 1 140px;
+  }
+  .zc-contact-fields {
+    grid-template-columns: 1fr;
   }
 }
 
